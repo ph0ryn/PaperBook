@@ -2,6 +2,8 @@
 
 import PackageDescription
 
+let cameraUsageInfoPlist = "\(Context.packageDirectory)/Sources/PaperBookApp/Info.plist"
+
 let package = Package(
     name: "PaperBook",
     platforms: [
@@ -30,11 +32,29 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
         ),
+        .target(
+            name: "PaperBookCamera",
+            dependencies: ["PaperBook"],
+        ),
         .executableTarget(
             name: "PaperBookApp",
             dependencies: [
                 "PaperBook",
+                "PaperBookCamera",
                 "PaperBookPersistence",
+            ],
+            exclude: ["Info.plist"],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker",
+                    "-sectcreate",
+                    "-Xlinker",
+                    "__TEXT",
+                    "-Xlinker",
+                    "__info_plist",
+                    "-Xlinker",
+                    cameraUsageInfoPlist,
+                ]),
             ],
         ),
         .testTarget(
@@ -47,6 +67,13 @@ let package = Package(
                 "PaperBook",
                 "PaperBookPersistence",
                 .product(name: "GRDB", package: "GRDB.swift"),
+            ],
+        ),
+        .testTarget(
+            name: "PaperBookCameraTests",
+            dependencies: [
+                "PaperBook",
+                "PaperBookCamera",
             ],
         ),
     ],

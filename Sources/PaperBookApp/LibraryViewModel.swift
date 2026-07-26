@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import PaperBook
 
@@ -15,9 +16,20 @@ final class LibraryViewModel: ObservableObject {
 
     private let runtime = LibraryRuntime()
 
-    func start() async {
+    var allowsCameraPreview: Bool {
+        guard case .ready = state else {
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    func start() async -> Bool {
         guard case .idle = state else {
-            return
+            if case .ready = state {
+                return true
+            }
+            return false
         }
 
         state = .loading
@@ -26,8 +38,10 @@ final class LibraryViewModel: ObservableObject {
             let snapshot = try await runtime.start()
             if snapshot.recoveryReport.issues.isEmpty {
                 state = .ready(snapshot)
+                return true
             } else {
                 state = .recoveryRequired(snapshot)
+                return false
             }
         } catch {
             if let description = (error as? LocalizedError)?.errorDescription {
@@ -35,11 +49,13 @@ final class LibraryViewModel: ObservableObject {
             } else {
                 state = .failed(String(describing: error))
             }
+            return false
         }
     }
 
-    func retry() async {
+    @discardableResult
+    func retry() async -> Bool {
         state = .idle
-        await start()
+        return await start()
     }
 }
