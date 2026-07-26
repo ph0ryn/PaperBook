@@ -1,0 +1,21 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+  - repo: local
+    hooks:
+      - id: swift-format
+        name: swift-format
+        entry: swiftformat
+        language: system
+        types: [swift]
+        args: [--swift-version, "6.2"]
+      - id: swift-lint
+        name: swift-lint
+        entry: swiftlint lint
+        language: system
+        types: [swift]
