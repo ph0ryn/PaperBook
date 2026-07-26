@@ -2,8 +2,8 @@
 
 ## 文書情報
 
-- 状態: Milestone 1 実装・検証済み（要求ゲート未通過）
-- 対象: 最初の実装マイルストーン
+- 状態: Milestone 1 実装・検証済み、Milestone 2 実装中（要求ゲート未通過）
+- 対象: 段階的な実装マイルストーン
 - 要求の正本: [`spec.md`](spec.md)
 - 設計の正本: [`architecture.md`](architecture.md)
 
@@ -74,7 +74,7 @@ GRDB migration、整合性確認、元写真の二段階確定、再起動時の
    - v1 schema の `PendingFileCommit` は元写真一件の確定だけを扱い、
      `producerJobID` は `nil` に限定する。この schema は architecture が定義する汎用の
      commit group、複数必須出力、job provenance の最終形ではない。
-   - Milestone 2 の job および派生成果物へ着手する前に、汎用 commit group、
+   - job および派生成果物へ着手する前に、汎用 commit group、
      `PipelineRun`、`Job`、`JobAttempt`、producer relation を扱う migration を追加する。
    - WAL、`synchronous=FULL`、foreign keys、5 秒 busy timeout を設定する。
    - 起動時に `quick_check` と `foreign_key_check` の結果を検査する。
@@ -146,6 +146,93 @@ GRDB migration、整合性確認、元写真の二段階確定、再起動時の
 - `swift build`、`swift test`、`prek run --all-files`
 - repository に Markdown 設定がないため `nlx rumdl check --fix` を使用
 - `git diff --check` と `.xcodeproj` / `.xcworkspace` 不在確認
+
+## Milestone 2: Built-in camera live preview
+
+### 承認と位置づけ
+
+2026-07-27 の「UI にインカメを表示し、カメラが起動中か分かるようにする」という
+明示的指示を、本マイルストーンの実装承認として扱う。これは permission prompt の
+最終 UX、画面 layout、自動撮影条件、または要求ゲートの承認を意味しない。
+
+元写真専用 schema から job schema へ進む前に、利用者が現在の camera 映像と
+実 lifecycle を確認できる preview 基盤を先行させる。順序変更の理由と設計への影響は
+[`change-log.md`](change-log.md) に記録する。
+
+### 目的
+
+library bootstrap と起動時 reconciliation が正常に完了した場合だけ MacBook の
+内蔵 camera を起動し、実映像を UI の主領域へ表示する。同時に permission 待ち、
+起動中、running、paused、stopped、interrupted、利用不能を区別して提示し、
+映像がない状態を正常な live preview と表示しない。
+
+### 要求との対応
+
+| 実装対象 | 対応要求・受け入れ条件 |
+| --- | --- |
+| 内蔵 camera の選択と live preview | FR-001、FR-002、AC-001 |
+| permission と利用不能状態の提示 | FR-001 |
+| preview lifecycle の pause / resume / stop | FR-001 |
+| library recovery 後だけ camera を開始 | FR-011、NFR-001 |
+
+今回確認するのは FR-001 と FR-002 の preview 基盤である。取込 session、自動撮影、
+資料認識、撮影可能・調整必要・保存中の状態は未実装であり、AC-001 全体への適合は
+主張しない。
+
+### 実装範囲
+
+1. Domain
+   - AVFoundation 型を含まない transient な camera preview state と stable reason を
+     定義する。
+2. Camera service
+   - `AVCaptureSession` と内蔵 wide-angle camera input を専用 serial queue で所有する。
+   - `.builtInWideAngleCamera` を明示し、Continuity Camera を選択しない。
+   - authorization status を確認し、未決の場合だけ camera access を要求する。
+   - blocking な `startRunning()` と `stopRunning()` を main thread で実行しない。
+   - session start / stop / interruption / runtime error を UI state へ伝える。
+3. Presentation
+   - `AVCaptureVideoPreviewLayer` を持つ AppKit view を `NSViewRepresentable` で接続する。
+   - camera 映像を主領域、library 件数と recovery detail を補助領域に表示する。
+   - library ready 後に preview start を要求する。これは今回の明示的指示に対する
+     provisional behavior であり、取込 session UX 確定時に再検討する。
+   - pause、resume、stop、retry を現在 state に応じて提供する。
+   - recovery-required または library open failure では permission を要求せず、
+     camera を開始しない。
+4. SwiftPM metadata
+   - camera 使用理由を含む Info.plist を executable の Mach-O へ埋め込む。
+   - `.xcodeproj`、`.xcworkspace`、別 build system は導入しない。
+
+### このマイルストーンで確定しないこと
+
+- camera permission prompt を表示する最終タイミングと最終文言
+- preview の最終 aspect、crop、mirroring、window layout
+- camera format、解像度、frame rate
+- 外部 camera 対応の製品方針
+- `AVCaptureVideoDataOutput`、`AVCapturePhotoOutput`、静止画撮影
+- document detection、認識 overlay、品質判定、自動撮影、手動撮影
+- import session の永続状態と pause / resume / end
+- interruption と再接続の最終製品挙動
+
+### 完了条件
+
+- library ready 後だけ内蔵 camera が起動し、実機 preview を表示できる。
+- UI が permission 待ち、起動中、running、paused、stopped、interrupted、
+  denied / restricted / device unavailable / configuration failure を区別する。
+- denied または利用不能時に live と表示せず、復旧に必要な情報を表示する。
+- pause / resume / stop / retry が session の実状態と一致する。
+- domain target が AVFoundation、AppKit、SwiftUI を import しない。
+- camera 使用理由と安定した executable identity が build artifact に含まれる。
+- automated test、実機 camera 確認、format、lint、test、debug / release build が成功する。
+
+### 検証方法
+
+- authorization decision と transient state の unit test
+- `AVCaptureSession` notification から state への mapping test
+- Mach-O embedded Info.plist と `NSCameraUsageDescription` の確認
+- 実機で permission、starting、running preview、pause、resume、stop を確認
+- Continuity Camera ではなく built-in wide-angle camera が選択されたことを確認
+- `swift build`、`swift build -c release`、`swift test`、`prek run --all-files`
+- `nlx rumdl check --fix` と project file / dependency / domain import scan
 
 ## 後続候補
 

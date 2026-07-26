@@ -156,6 +156,9 @@ flowchart LR
 - `AVCaptureVideoDataOutput` から最新の preview frame を LiveCaptureAnalyzer へ渡す。
 - `AVCapturePhotoOutput` から符号化済みの元写真 bytes と撮影 metadata を返す。
 - preview の frame callback では保存、OCR、DB 書込みを実行しない。
+- preview-only milestone では session と built-in camera input だけを構成する。
+  video output、photo output、解析、撮影 command は対応する application state と
+  永続 job が実装されるまで有効化しない。
 
 #### LiveCaptureAnalyzer
 
@@ -205,6 +208,43 @@ flowchart LR
   優先して実行する。
 
 ## 撮影
+
+### Preview-only lifecycle
+
+元写真の durable commit 基盤と camera 映像を先に接続し、資料認識や撮影状態を
+仮実装しないため、preview-only lifecycle を製品の撮影状態機械と分離する。
+
+```mermaid
+stateDiagram-v2
+  [*] --> stopped
+  stopped --> waitingForPermission: preview start
+  stopped --> starting: authorized start
+  waitingForPermission --> starting: access granted
+  waitingForPermission --> unavailable: denied or restricted
+  starting --> running: session started
+  starting --> unavailable: device or configuration failure
+  running --> paused: pause
+  paused --> starting: resume
+  running --> interrupted: system interruption
+  interrupted --> starting: retry or interruption ended
+  running --> stopped: stop
+  paused --> stopped: stop
+  unavailable --> waitingForPermission: retry
+  unavailable --> starting: authorized retry
+```
+
+- `waitingForPermission`、`starting`、`running`、`paused`、`stopped`、
+  `interrupted`、`unavailable` を transient domain state として UI へ公開する。
+- `unavailable` は permission denied、permission restricted、built-in device missing、
+  configuration failure、runtime error を stable reason で区別する。
+- `running` は `AVCaptureSession` の running 状態を確認した後だけ公開する。
+- library reconciliation が未完了または recovery-required の場合は start を許可しない。
+- preview-only milestone の pause / resume / stop は camera resource の lifecycle であり、
+  FR-001 が要求する永続的な取込 session 状態の実装ではない。
+- permission prompt の自動表示、preview aspect、mirroring、最終 layout は製品仕様として
+  固定せず、今回の実装値を change-control 対象として記録する。
+- camera 使用理由は SwiftPM linker 設定で executable の `__TEXT,__info_plist` へ埋め込み、
+  SwiftPM 以外の project 定義を追加しない。
 
 ### カメラ入力
 
@@ -606,10 +646,11 @@ flowchart TD
   Reconcile["PendingFileCommit を照合"]
   Scan["Artifacts / Staging / Recovery を照合"]
   Verify["参照成果物の存在・byte数・hashを検証"]
+  Preview["Preview-only CameraService"]
   Interrupt["running attempt を interrupted にする"]
   Requeue["安全な job を queued に戻す"]
   Scheduler["PipelineScheduler 開始"]
-  Camera["CameraService 利用可能"]
+  Capture["Camera capture command を有効化"]
   Recovery["復旧要求を表示"]
 
   Start --> Migrate
@@ -617,10 +658,11 @@ flowchart TD
   CheckDB --> Reconcile
   Reconcile --> Scan
   Scan --> Verify
+  Verify --> Preview
   Verify --> Interrupt
   Interrupt --> Requeue
   Requeue --> Scheduler
-  Scheduler --> Camera
+  Scheduler --> Capture
 
   CheckDB -->|DB 不整合| Recovery
   Reconcile -->|file 不整合| Recovery
@@ -635,7 +677,9 @@ flowchart TD
 - hash 不一致の参照成果物を `needsReview` とし、下流処理を停止する。
 - 前回 `running` だった attempt は `interrupted` として閉じる。
 - 入力成果物が健全な job だけを `queued` へ戻す。
-- scheduler の開始後に camera を利用可能にする。
+- integrity と file reconciliation が成功した後、preview-only CameraService を
+  利用可能にする。
+- scheduler の開始後に camera capture command と preview analyzer を利用可能にする。
 
 正常終了処理は進行中 task の cancel を試みるが、正しさを正常終了へ依存させない。
 

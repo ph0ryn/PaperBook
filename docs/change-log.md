@@ -84,3 +84,52 @@ Milestone 1 の repository 標準 format、lint、test、debug / release build �
 - 対象資料、対象言語、Markdown 規則、品質閾値、保存・削除、export の未決事項を
   確定していない。
 - 製品上の非対象を追加していない。
+
+## 2026-07-27 — CHG-002 Built-in camera preview の先行実装
+
+### 変更概要
+
+- 明示的な UI 改善指示に基づき、job schema より先に built-in camera live preview を
+  Milestone 2 として実装する順序へ変更した。
+- camera preview lifecycle と将来の撮影状態機械を分離し、permission 待ち、起動中、
+  running、paused、stopped、interrupted、利用不能を transient state として提示する。
+- library reconciliation 成功後は preview-only CameraService を開始できるが、
+  scheduler と撮影状態が揃うまで capture、解析、保存を有効化しない設計へ更新した。
+- SwiftPM だけで camera usage metadata を executable へ埋め込む方針を追加した。
+
+### 理由
+
+現在の UI は library の内部状態だけを表示し、利用者が camera 映像や camera の実状態を
+確認できない。FR-001 と FR-002 の最小 preview 基盤を先に接続し、アプリの主目的を
+画面上で検証可能にするため。
+
+### 影響範囲
+
+- `Package.swift` と executable metadata
+- transient domain camera state
+- AVFoundation CameraService と専用 serial execution context
+- AppKit preview layer bridge、SwiftUI layout、camera controls
+- camera state test と実機 validation
+
+### 設計上の限定
+
+- library が recovery-required の場合は camera permission を要求せず、preview を開始しない。
+- preview は起動しても、静止画撮影、解析、Page 作成、Artifact commit は実行しない。
+- library ready 後の自動 preview start と初期 layout は今回の指示に応じる provisional
+  behavior であり、最終の取込 session UX として確定しない。
+- 外部 camera、format、frame rate、mirroring、最終 aspect は確定しない。
+- FR-001、FR-002、AC-001 全体への製品適合は主張しない。
+
+### 関連 artifact
+
+- 要求: [`spec.md`](spec.md) FR-001、FR-002、FR-011
+- 設計: [`architecture.md`](architecture.md) Presentation、CameraService、
+  Preview-only lifecycle、起動時復旧
+- task: [`implementation-plan.md`](implementation-plan.md) Milestone 2
+- validation: `camera-preview-validation.md` に実装後の証拠を記録する。
+
+### ゲートへの影響
+
+- `spec.md` の要求ゲートは未通過のままである。
+- `architecture.md` の設計ゲートは未通過のままである。
+- 未決の資料認識、品質、撮影、permission UX を確定していない。
