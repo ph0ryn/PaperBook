@@ -36,6 +36,10 @@ let package = Package(
             name: "PaperBookCamera",
             dependencies: ["PaperBook"],
         ),
+        .target(
+            name: "PaperBookVision",
+            dependencies: ["PaperBook"],
+        ),
         .executableTarget(
             name: "PaperBookApp",
             dependencies: [
@@ -74,6 +78,13 @@ let package = Package(
             dependencies: [
                 "PaperBook",
                 "PaperBookCamera",
+            ],
+        ),
+        .testTarget(
+            name: "PaperBookVisionTests",
+            dependencies: [
+                "PaperBook",
+                "PaperBookVision",
             ],
         ),
     ],
