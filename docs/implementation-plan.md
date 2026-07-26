@@ -2,7 +2,7 @@
 
 ## 文書情報
 
-- 状態: 実装中
+- 状態: Milestone 1 実装・検証済み（要求ゲート未通過）
 - 対象: 最初の実装マイルストーン
 - 要求の正本: [`spec.md`](spec.md)
 - 設計の正本: [`architecture.md`](architecture.md)
@@ -16,12 +16,30 @@
 本マイルストーンの完了は、対応要求の基盤を実装したことだけを示す。製品要求への適合は、
 未決事項の確定と実資料を含む検証が完了するまで主張しない。
 
-## 現在の実装
+## 実装開始時の baseline
+
+次は、2026-07-27 に Milestone 1 へ着手する直前の状態である。
 
 - `Package.swift` は Swift tools version 6.2 の library package を定義している。
 - `PaperBook` target に実装はなく、テストは assertion のない placeholder 一件だけである。
 - executable、domain model、永続化、成果物保存、UI は未実装である。
 - baseline の `swift build` と `swift test` は成功している。
+
+## 現在の到達点
+
+- `Package.swift` は `PaperBook` domain、`PaperBookPersistence`、`PaperBookApp`
+  executable を分離し、GRDB 7.11.1 を exact pin している。
+- domain には framework 非依存の ID、session、page、artifact metadata、recovery report、
+  millisecond precision の canonical JSON contract がある。
+- persistence には GRDB migration、database integrity check、元写真の commit journal、
+  非上書き file publish、起動時 reconciliation がある。
+- 元写真の正常な二段階確定に加え、staging または final file からの再開、確定済み
+  artifact の存在、byte 数、SHA-256 の起動時検証、DB 未参照 file の隔離を実装している。
+- SwiftUI executable は実 DB の件数と recovery report を表示し、通常の ready 状態と
+  recovery-required 状態を区別する。
+- domain contract と一時 library を使用する integration test を追加している。
+  実行済み検証の条件、結果、残課題は
+  [`validation.md`](validation.md) に記録する。
 
 ## Milestone 1: Library bootstrap と元写真の durable commit
 
@@ -53,20 +71,41 @@ GRDB migration、整合性確認、元写真の二段階確定、再起動時の
 3. Persistence
    - 一つの GRDB `DatabasePool` を所有する repository を実装する。
    - `Session`、`Page`、`Artifact`、`PendingFileCommit` の初期 migration を作る。
+   - v1 schema の `PendingFileCommit` は元写真一件の確定だけを扱い、
+     `producerJobID` は `nil` に限定する。この schema は architecture が定義する汎用の
+     commit group、複数必須出力、job provenance の最終形ではない。
+   - Milestone 2 の job および派生成果物へ着手する前に、汎用 commit group、
+     `PipelineRun`、`Job`、`JobAttempt`、producer relation を扱う migration を追加する。
    - WAL、`synchronous=FULL`、foreign keys、5 秒 busy timeout を設定する。
    - 起動時に `quick_check` と `foreign_key_check` の結果を検査する。
 4. Artifact store
    - encoded image bytes を `Staging` へ非上書きで書き、SHA-256、byte 数、
      `FileHandle.synchronize()` を検証する。
-   - 同一 volume の `Artifacts/Originals` へ非上書き rename した後、Page と Artifact を
-     一つの DB transaction で確定する。
+   - 同一 volume の `Artifacts/Originals` へ `RENAME_EXCL` 付きで非上書き rename
+     した後、Page と Artifact を一つの DB transaction で確定する。
    - DB 確定後だけ完了結果を返す。
    - 起動時に有効な staging または final file と pending row を照合し、確定を再開する。
    - 不一致または欠落を成功扱いせず、pending row と既存 file を暗黙に削除しない。
+   - 通常実行中の書込み失敗で final file がなく、staging file もない場合は pending
+     reservation を取り消す。同じ実行が作成した partial または hash 不一致の staging
+     file は `Recovery` へ隔離して reservation を取り消し、capture sequence を再利用
+     可能にする。
+   - 異常終了後の起動時照合で partial または hash 不一致の staging file を検出した場合は、
+     原因と再取得可能性を断定せず file と pending row を保持して recovery-required とし、
+     同じ capture sequence を保留する。
+   - DB 確定済み artifact の存在、byte 数、SHA-256 を起動時に検証し、不一致を
+     `needsReview` として報告する。
+   - `Artifacts` の管理対象 directory または `Staging` にある DB 未参照 file を
+     自動削除せず `Recovery` へ隔離し、起動結果として表示する。
+   - encoded image bytes と宣言された file type の形式一致は Milestone 1 では検査しない。
+     CameraService 導入時の入力境界で形式妥当性を確認する。現在の byte fixture test は
+     永続化 protocol の検証であり、JPEG または HEIC の受け入れ検証ではない。
 5. SwiftUI executable
    - Application Support の既定 root で library を bootstrap する。
    - mock data を使わず、実 DB の session、page、artifact、pending commit 件数と
-     recovery 結果を表示する。
+     recovery 結果を表示し、問題があれば ready 状態と区別する。
+   - recovery UI は状態と診断 detail を提示する基盤に限定する。推奨復旧操作、
+     app 内からの再照合、および FR-011 の操作受け入れは未実装である。
 
 ### このマイルストーンで確定しないこと
 
@@ -78,7 +117,10 @@ GRDB migration、整合性確認、元写真の二段階確定、再起動時の
 - `PipelineRun`、`Job`、`JobAttempt`、artifact selection と reprocess
 - 削除、retention、backup、export、複数ページの結合
 - 資料種別、対象言語、品質閾値、性能目標
-- full recovery scan、障害注入の全地点、実カメラによる異常終了検証
+- `Recovery` 内の retention、想定外の nested directory、障害注入の全地点、
+  実 process kill、実カメラによる異常終了検証
+- recovery issue ごとの推奨操作と app 内からの復旧実行
+- encoded image の JPEG または HEIC としての形式妥当性検証
 
 ### 完了条件
 
@@ -90,7 +132,8 @@ GRDB migration、整合性確認、元写真の二段階確定、再起動時の
 - 同じ session の capture sequence と同じ final path を上書きできない。
 - valid な pending commit を再 open 後に復旧できる。
 - 不正な pending file を完成扱いせず、既存 file と pending row を保持する。
-- versioned metadata を決定的な JSON として encode/decode できる。
+- DB 未参照の管理対象 file を削除せず `Recovery` へ隔離できる。
+- versioned metadata を決定的な JSON として encode/decode でき、未知 version を拒否する。
 - repository 標準の format、lint、test、build が成功する。
 
 ### 検証方法
@@ -98,13 +141,15 @@ GRDB migration、整合性確認、元写真の二段階確定、再起動時の
 - Swift Testing による domain contract の round-trip test
 - 一時 directory 上の実 SQLite file と artifact directory を使う integration test
 - migration の再実行、database の再 open、PRAGMA 実値の確認
-- 正常保存、重複 sequence、pending staging 復旧、hash 不一致の障害 test
+- 正常保存、重複 sequence、pending staging 復旧、部分書込み失敗、hash 不一致、
+  DB 未参照 file、未知 schema version の障害 test
 - `swift build`、`swift test`、`prek run --all-files`
 - repository に Markdown 設定がないため `nlx rumdl check --fix` を使用
 - `git diff --check` と `.xcodeproj` / `.xcworkspace` 不在確認
 
 ## 後続候補
 
-次は `PipelineRun`、`Job`、`JobAttempt` の migration と、active attempt を照合する
-claim/CAS を実装する。その後に、元写真から最初の document detection job を enqueue
-する縦断経路へ進む。
+次は元写真専用の v1 schema から、汎用 commit group、`PipelineRun`、`Job`、
+`JobAttempt`、producer relation を扱う schema への migration を追加し、active attempt を
+照合する claim/CAS を実装する。その後に、元写真から最初の document detection job を
+enqueue する縦断経路へ進む。
