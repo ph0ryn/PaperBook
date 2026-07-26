@@ -133,3 +133,102 @@ Milestone 1 の repository 標準 format、lint、test、debug / release build �
 - `spec.md` の要求ゲートは未通過のままである。
 - `architecture.md` の設計ゲートは未通過のままである。
 - 未決の資料認識、品質、撮影、permission UX を確定していない。
+
+## 2026-07-27 — CHG-003 一ページ自動撮影の実装承認
+
+### 変更概要
+
+- built-in camera live preview の次の Milestone 3 として、実 preview frame の
+  Vision 解析から一回の自動静止画撮影、元写真の durable commit までを接続する
+  一ページ限定 vertical slice の実装承認を記録した。
+- `LiveCaptureProcessingParameters` の provisional な versioned profile を注入し、
+  資料候補の品質と時系列安定性を検査する設計を追加した。
+- `AVCapturePhotoOutput` への自動要求を一回に限定し、元写真 commit 後は
+  `waitingForChange` を終端として自動 rearm しない設計を追加した。
+- `implementation-plan.md` に scope、non-scope、完了条件、automated test と実機確認の
+  pass criteria を追加した。
+
+### 理由
+
+Milestone 2 は利用者が内蔵 camera の実映像と lifecycle を確認できるが、資料認識、
+静止画撮影、Page、Artifact の確定へは接続していない。未決のページ交換や製品品質基準を
+先に確定せず、既存の `OriginalArtifactStore` までを小さく検証可能な実経路として
+接続するため。
+
+### 現在状態からの設計差分
+
+- preview-only CameraService に `AVCaptureVideoDataOutput` と
+  `AVCapturePhotoOutput` を追加し、latest-frame-only の concrete analyzer へ接続する。
+- concrete analyzer は実 `DetectDocumentSegmentationRequest` と画像品質指標を使用し、
+  framework 非依存の transient analysis value だけを `ApplicationCore` へ返す。
+- `LiveCaptureWorkflowStateMachine` は analysis sample、安定状態、一件の
+  in-flight capture、photo result、元写真 commit result を直列化する。
+- `LiveCaptureProcessingParameters` は `schemaVersion`、`profileID`、解析間隔、
+  資料占有率、鮮鋭度、最低・最高輝度、白飛び率、黒つぶれ率、四隅移動量、面積変化率、
+  IoU、連続合格 sample 数、安定継続時間の field を持つ。`provisional()` の結果を
+  composition root から注入する。
+- 新しい active `CaptureSession` の `captureSequence = 0` を撮影要求時に予約し、
+  photo bytes 受領後は既存の v1 `PendingFileCommit` と `OriginalArtifactStore` で
+  一意性と durable commit を確定する。
+- library reconciliation と `OriginalArtifactStore` の準備完了を一ページ撮影の
+  enable 条件とする。Milestone 3 は post-capture job を生成しないため、
+  `PipelineScheduler` の実装と開始を一ページ撮影の前提にしない。
+- final file、Page、Artifact の DB commit が完了した後だけ `waitingForChange` と
+  撮影完了を公開する。
+
+### 影響範囲
+
+- transient domain capture state、analysis result、`LiveCaptureProcessingParameters`
+- CameraService の video output、photo output、encoded image validation
+- Vision と画像品質評価を所有する LiveCaptureAnalyzer
+- ApplicationCore の一ページ state coordination と stale result rejection
+- active CaptureSession の作成、`OriginalArtifactStore` への接続
+- SwiftUI の認識、調整、安定化、撮影要求、保存、保存完了、失敗表示
+- analyzer、state machine、camera boundary、persistence integration の test
+
+### 設計上の限定
+
+- `waitingForChange` からの page-change rearm、同一ページ比較、連続撮影は実装しない。
+- threshold profile は実装と技術検証用の provisional value であり、製品 acceptance や
+  AC-002 の合格基準として固定しない。
+- full-resolution document detection、segmentation mask、boundary completion、
+  `PipelineRun`、`Job`、`JobAttempt`、scheduler、post-capture job enqueue は実装しない。
+- `captureRequested` または `savingOriginal` 中の pause、stop、interruption の
+  最終 semantics を確定しない。
+- manual shutter、自動失敗後の retry UX、意図的な同一ページ再撮影を確定しない。
+- 部分遮蔽、隠れた角、複数ページ、backpressure の製品適合を主張しない。
+
+### 検証基準
+
+- 実 Vision fixture で資料候補を検出し、資料なしの fixture を capture-ready にしない。
+- 注入 profile と clock を使用し、連続合格 sample 数または安定継続時間の一方だけでは
+  photo request が 0 件、両方の境界到達時と到達後の合計が 1 件である。
+- threshold を外れる frame で安定判定を reset し、移動中 sequence を撮影しない。
+- stale analysis、重複 callback、`waitingForChange` 後の frame が二回目の撮影または
+  永続データ変更を発生させない。
+- JPEG または HEIC として妥当な bytes だけを保存境界へ渡す。
+- 実 SQLite と filesystem の integration test で Page、Artifact、
+  `captureSequence = 0`、UTType、SHA-256、byte 数、final file を照合する。
+- photo または store failure を撮影完了として通知せず、追加自動撮影を抑止する。
+- 実機では資料の移動中に撮影せず、configured stability condition 後に一回だけ撮影し、
+  同じ資料を保持しても再撮影しない。
+- validation artifact に hardware、OS build、camera format、Vision revision、
+  profile ID、schema version、全 threshold、実行 command、期待値、結果、残課題を記録する。
+
+### 関連 artifact
+
+- 要求: [`spec.md`](spec.md) FR-002、FR-003、FR-004、FR-005、FR-009、
+  NFR-001、NFR-003、AC-002、AC-003、AC-011
+- 設計: [`architecture.md`](architecture.md) CameraService、LiveCaptureAnalyzer、
+  一ページ限定の自動認識と自動撮影、撮影状態機械、成果物の原子的確定
+- task: [`implementation-plan.md`](implementation-plan.md) Milestone 3
+- validation: milestone 固有の validation artifact に実装後の証拠を記録する。
+
+### ゲートと製品仕様への影響
+
+- `spec.md` は変更せず、要求ゲートは未通過のままである。
+- `architecture.md` の設計ゲートは未通過のままである。
+- 今回の明示的承認は Milestone 3 の実装開始に限定する。
+- 対象資料、製品 threshold、ページ交換、連続撮影、full-resolution 処理、
+  pause / stop semantics の未決事項を確定していない。
+- 製品上の非対象を追加していない。

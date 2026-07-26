@@ -157,8 +157,10 @@ flowchart LR
 - `AVCapturePhotoOutput` から符号化済みの元写真 bytes と撮影 metadata を返す。
 - preview の frame callback では保存、OCR、DB 書込みを実行しない。
 - preview-only milestone では session と built-in camera input だけを構成する。
-  video output、photo output、解析、撮影 command は対応する application state と
-  永続 job が実装されるまで有効化しない。
+  video output、photo output、解析、撮影 command は無効にする。
+- 一ページ限定の自動撮影 milestone では、対応する application state と元写真の
+  durable commit 経路が利用可能になった後だけ video output、photo output、解析、
+  一回の撮影 command を有効化する。永続 job はこの milestone の前提にしない。
 
 #### LiveCaptureAnalyzer
 
@@ -245,6 +247,127 @@ stateDiagram-v2
   固定せず、今回の実装値を change-control 対象として記録する。
 - camera 使用理由は SwiftPM linker 設定で executable の `__TEXT,__info_plist` へ埋め込み、
   SwiftPM 以外の project 定義を追加しない。
+- preview milestone の local executable は App Sandbox と Hardened Runtime を
+  有効化しない。将来いずれかを有効化する場合は、distribution packaging と signing の
+  設計で `com.apple.security.device.camera` entitlement を明示的に付与する。
+
+### 一ページ限定の自動認識と自動撮影
+
+#### 位置づけ
+
+Milestone 3 は、preview-only lifecycle から製品の撮影状態機械へ進む最初の
+bounded vertical slice である。実 camera frame、実 Vision、実 `AVCapturePhotoOutput`、
+実 `OriginalArtifactStore` を接続するが、一つの active `CaptureSession` につき
+一ページだけを扱う。
+
+この milestone では、preview 解析で資料候補を得ることを「自動認識」と呼ぶ。
+preview の候補は撮影判断に使用する transient state であり、永続する
+`DocumentDetection` 成果物ではない。元写真確定後の full-resolution detection と
+永続 job pipeline は有効化しない。
+
+#### 起動条件
+
+- library migration、integrity check、file reconciliation が成功し、
+  `OriginalArtifactStore` が利用可能であること。
+- built-in camera の preview state が `running` であること。
+- 一ページ限定 flow 用の active `CaptureSession` が一件存在すること。
+- `LiveCaptureWorkflowStateMachine` が最新の analysis sample、一件の capture request、
+  photo result、元写真 commit result を直列化できること。
+
+この milestone では新しく作成した session の `captureSequence = 0` を
+`captureRequested` への遷移時に application state で予約する。既存の v1
+`PendingFileCommit` が、photo bytes 受領後に同じ session と sequence の一意性を
+永続的に検査する。複数ページで欠番を扱う一般化した allocator は別設計とする。
+
+#### Transient contract
+
+CameraService と concrete analyzer の間では AVFoundation、Core Video、Vision の型を
+使用できるが、application と domain state へは持ち込まない。domain contract は
+`NormalizedPoint`、`NormalizedQuadrilateral`、`LiveCaptureMetrics`、
+`LiveCaptureObservation`、`LiveCaptureAdjustmentReason`、
+`LiveCaptureAdjustment`、`LiveCaptureAnalysisResult`、
+`LiveCaptureAnalysisSample` で構成する。
+
+concrete analyzer は Vision の候補を正規化座標と `LiveCaptureMetrics` へ変換し、
+候補なし、調整が必要、条件を満たす候補を `LiveCaptureAnalysisResult` で区別する。
+`LiveCaptureAnalysisSample` は解析結果と観測時点を workflow へ渡す。
+`LiveCaptureWorkflowState`、`LiveCaptureWorkflowEvent`、
+`LiveCaptureWorkflowCommand`、`LiveCaptureWorkflowStateMachine` は、frame の到着、
+安定判定、photo request、photo result、元写真 commit result を決定的に直列化する。
+現在 state が受理しない遅延 event または重複 callback は破棄する。
+
+photo result は撮影日時、JPEG または HEIC の file type、
+`fileDataRepresentation()` の bytes、framework 型を除いた撮影 metadata を持つ。
+CameraService は一件の active request と callback を対応付け、完了済み request の
+重複 callback を application state へ渡さない。
+
+#### Provisional threshold
+
+preview の threshold、解析間隔、安定継続時間は milestone 固有の
+`LiveCaptureProcessingParameters` として constructor または protocol 境界から注入する。
+この domain contract は次を持つ。
+
+- `schemaVersion`
+- `profileID`
+- `analysisIntervalMilliseconds`
+- `minimumDocumentAreaRatio`
+- `minimumSharpness`
+- `minimumMeanLuminance`
+- `maximumMeanLuminance`
+- `maximumClippedHighlightRatio`
+- `maximumCrushedShadowRatio`
+- `maximumCornerMotion`
+- `maximumAreaChangeRatio`
+- `minimumIntersectionOverUnion`
+- `minimumConsecutiveQualifyingSamples`
+- `minimumStableDurationMilliseconds`
+
+composition root は `LiveCaptureProcessingParameters.provisional()` が返す profile を
+明示的に注入する。concrete analyzer と workflow state machine は hidden global state から
+threshold を取得しない。
+
+具体的な数値は architecture や要求へ固定せず、test と実機 validation で使用した
+`schemaVersion`、`profileID`、全 field 値を validation artifact に記録する。
+canonical hash を実装する場合は併記できるが、domain contract の必須 field にはしない。
+この parameter set は技術検証用の
+provisional value であり、AC-002 または製品品質への合格値ではない。
+
+#### 一ページの処理経路
+
+1. `AVCaptureVideoDataOutput` は late frame を破棄し、未処理の最新 frame を一件だけ
+   concrete analyzer へ渡す。
+2. analyzer は縮小画像へ実 `DetectDocumentSegmentationRequest` を実行し、資料候補と
+   品質指標を `LiveCaptureAnalysisResult` として返す。
+3. `LiveCaptureWorkflowStateMachine` は現在 state が受理できる sample だけを採用し、
+   `searching`、`adjusting`、`stabilizing` を遷移させる。
+4. すべての注入 threshold と photo output readiness を満たす状態が、設定された
+   連続合格 sample 数と安定継続時間の両方に達したら、`captureSequence = 0` を予約し、
+   `captureRequested` へ遷移する。
+5. 同じ bounded flow では `AVCapturePhotoOutput` へ一回だけ撮影を要求する。
+   後続 frame または重複 callback は追加要求を発生させない。
+6. CameraService は encoded bytes と宣言 file type が JPEG または HEIC として
+   一致することを検査する。bytes は再 encode しない。
+7. 有効な photo result を受領したら `savingOriginal` へ遷移し、
+   `OriginalArtifactStore.commitOriginal` を呼び出す。
+8. final file、Page、Artifact の durable commit が完了した後だけ
+   `waitingForChange` へ遷移し、撮影完了を UI へ通知する。
+9. `waitingForChange` は milestone の終端とし、frame が継続しても自動撮影を
+   rearm しない。
+
+photo 取得失敗は Page または Artifact を作らず、同じ flow で追加の自動要求を
+発行しない。元写真保存失敗は `storagePaused` とし、撮影完了を通知せず、
+新しい自動撮影を許可しない。retry と recovery の最終操作は別設計とする。
+
+#### Milestone の非対象
+
+- `waitingForChange` からの page-change rearm と同一ページの比較
+- 複数ページの連続撮影と一般化した capture sequence allocator
+- product threshold、対象資料群、認識率、撮影確定時間の acceptance
+- full-resolution document detection、segmentation mask、boundary completion
+- `PipelineRun`、`Job`、`JobAttempt`、scheduler と post-capture job enqueue
+- `captureRequested` または `savingOriginal` 中の pause、stop、interruption の
+  最終 semantics
+- 手動撮影、意図的な同一ページ再撮影、自動失敗後の retry UX
 
 ### カメラ入力
 
@@ -268,7 +391,7 @@ continuous auto exposure、auto white balance、continuous auto white balance �
 6. 文書領域、安定性、鮮鋭度、輝度、領域占有率、photo output readiness が
    すべて基準を満たした状態が継続した場合に自動撮影する。
 
-閾値、解析間隔、継続時間は `ProcessingParameters` として version 管理し、
+閾値、解析間隔、継続時間は `LiveCaptureProcessingParameters` として version 管理し、
 実資料 fixture から決定する。architecture 内へ未検証の数値を固定しない。
 
 ### ページ交換と重複防止
@@ -324,6 +447,13 @@ stateDiagram-v2
   searching --> stopped: セッション終了
   paused --> stopped: セッション終了
 ```
+
+この図は複数ページを含む最終状態機械を示す。Milestone 3 は
+`searching` から `waitingForChange` までの一回の成功経路だけを有効にし、
+`waitingForChange` から `stabilizing` へ rearm しない。photo 取得失敗後の
+`adjusting` も追加の自動要求を許可しない。`captureRequested` または
+`savingOriginal` 中の pause、stop、interruption は最終 semantics が未決であるため、
+本 milestone の製品挙動として確定しない。
 
 撮影状態は一時状態であり、撮影確定済みページの正本にはしない。
 `captureSequence` は撮影要求時点で予約し、元写真確定時に Page へ保存する。
@@ -647,10 +777,11 @@ flowchart TD
   Scan["Artifacts / Staging / Recovery を照合"]
   Verify["参照成果物の存在・byte数・hashを検証"]
   Preview["Preview-only CameraService"]
+  OnePage["Milestone 3<br/>一ページ capture を有効化"]
   Interrupt["running attempt を interrupted にする"]
   Requeue["安全な job を queued に戻す"]
   Scheduler["PipelineScheduler 開始"]
-  Capture["Camera capture command を有効化"]
+  Capture["連続 capture と post-capture pipeline を有効化"]
   Recovery["復旧要求を表示"]
 
   Start --> Migrate
@@ -659,6 +790,7 @@ flowchart TD
   Reconcile --> Scan
   Scan --> Verify
   Verify --> Preview
+  Preview --> OnePage
   Verify --> Interrupt
   Interrupt --> Requeue
   Requeue --> Scheduler
@@ -679,7 +811,11 @@ flowchart TD
 - 入力成果物が健全な job だけを `queued` へ戻す。
 - integrity と file reconciliation が成功した後、preview-only CameraService を
   利用可能にする。
-- scheduler の開始後に camera capture command と preview analyzer を利用可能にする。
+- Milestone 3 では、integrity と file reconciliation の成功、および
+  `OriginalArtifactStore` の準備完了後にだけ、一ページ用 preview analyzer と
+  一回の camera capture command を利用可能にする。scheduler は開始しない。
+- full-resolution post-capture pipeline または複数ページの capture rearm を導入する
+  milestone では、scheduler の開始後に対応する command を利用可能にする。
 
 正常終了処理は進行中 task の cancel を試みるが、正しさを正常終了へ依存させない。
 
@@ -864,6 +1000,34 @@ error record は、安定した error code、利用者向け message、診断 de
 
 実装完了と要求適合を別に扱う。実装時には別の validation artifact に実行条件、
 期待値、結果、残課題を記録する。
+
+### 一ページ自動撮影
+
+Milestone 3 は、次をすべて満たした場合だけ実装完了とする。
+
+- 実 `DetectDocumentSegmentationRequest` と画像 fixture により、資料ありの入力から
+  画像範囲内の有限な正規化四隅を得て、資料なしの入力を capture-ready にしない。
+- injectable clock と versioned provisional parameter set により、連続合格 sample 数
+  または安定継続時間の一方だけでは photo request が 0 件、両方の境界到達時と
+  到達後の合計が 1 件になる。
+- 一つでも threshold を外れる frame によって安定状態が reset され、移動中 sequence の
+  photo request が 0 件になる。
+- analyzer が処理中の古い frame を蓄積せず、順序外の analysis sample、重複 photo callback、
+  `waitingForChange` 後の frame が状態または永続データを変更しない。
+- JPEG と HEIC の有効な fixture を受理し、空 bytes、宣言 file type と不一致の bytes、
+  現在の workflow state が受理しない遅延 callback を `OriginalArtifactStore` へ渡さない。
+- 一時 directory の実 SQLite と filesystem を使い、Page、Artifact、
+  `captureSequence = 0`、UTType、SHA-256、byte 数、final file が
+  `waitingForChange` の通知時点で一致する。
+- photo または store の fault injection で Page と Artifact を完成扱いせず、
+  保存失敗後の追加自動撮影を発行しない。
+- MacBook の内蔵 camera で、移動中は撮影せず、configured stability condition 後に
+  一回だけ撮影し、同じ資料を保持しても再撮影しない。
+
+validation artifact には hardware、OS build、camera format、Vision revision、
+`profileID`、`schemaVersion`、全 threshold、実行 command、期待値、結果、残課題を
+記録する。canonical parameter hash を実装した場合は併記する。この成功は AC-002 の
+製品 threshold、AC-004 の部分遮蔽、AC-007 と AC-008 の連続撮影への適合を示さない。
 
 ### 文書認識 fixture
 

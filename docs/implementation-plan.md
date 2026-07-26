@@ -2,7 +2,8 @@
 
 ## 文書情報
 
-- 状態: Milestone 1 実装・検証済み、Milestone 2 実装中（要求ゲート未通過）
+- 状態: Milestone 1 実装・検証済み、Milestone 2 実装中、
+  Milestone 3 実装承認済み（要求ゲート未通過）
 - 対象: 段階的な実装マイルストーン
 - 要求の正本: [`spec.md`](spec.md)
 - 設計の正本: [`architecture.md`](architecture.md)
@@ -234,9 +235,181 @@ library bootstrap と起動時 reconciliation が正常に完了した場合だ�
 - `swift build`、`swift build -c release`、`swift test`、`prek run --all-files`
 - `nlx rumdl check --fix` と project file / dependency / domain import scan
 
+## Milestone 3: 一ページの自動認識と自動撮影
+
+### 承認と位置づけ
+
+2026-07-27 に、Milestone 2 の built-in camera live preview を基礎として、
+一ページだけの自動認識、静止画撮影、元写真確定へ進む明示的な実装承認を得た。
+この承認は、自動撮影の製品品質閾値、連続撮影、ページ交換判定、最終の取込 session UX、
+または要求ゲートの承認を意味しない。
+
+Milestone 2 は session と camera input による preview-only lifecycle であり、
+video output、photo output、Vision 解析、撮影状態、元写真 commit への接続を持たない。
+本マイルストーンはその差分を、実 Vision と実 `OriginalArtifactStore` を使用する
+一ページ限定の縦断経路として実装する。
+
+### 目的
+
+library reconciliation が正常に完了し、内蔵 camera preview が running の場合だけ、
+最新 frame を実 Vision で解析する。注入された provisional な versioned threshold set を
+満たす資料候補が安定した場合に、一回だけ `AVCapturePhotoOutput` へ自動撮影を要求する。
+符号化済み元写真を既存の二段階確定で durable commit し、DB commit 後にだけ
+`waitingForChange` を表示する。
+
+### 要求との対応
+
+| 実装対象 | 対応要求・受け入れ条件 |
+| --- | --- |
+| 実 preview frame に対する資料候補と品質の評価 | FR-002、FR-003、FR-004、AC-002 |
+| 一時検出を除外する時系列安定性と一回だけの自動撮影 | FR-004、AC-002 |
+| 元写真の非再 encode と durable commit | FR-005、NFR-001、AC-003、AC-011 |
+| capture sequence と一ページ内の重複抑止 | FR-004、FR-009、NFR-001 |
+| 保存失敗時の停止と未完了表示 | FR-005、NFR-003、AC-011 |
+
+この対応は一ページの実装 traceability を示す。対象資料群による製品品質、
+部分遮蔽への適合、複数ページの連続取り込み、または各要求と受け入れ条件全体への
+製品適合は示さない。
+
+### 前提と依存関係
+
+- Milestone 2 の preview lifecycle、内蔵 camera 選択、permission、実機 preview の
+  automated test と manual validation が完了していること。
+- 起動時の migration、integrity check、file reconciliation が成功し、
+  `OriginalArtifactStore` が利用可能であること。
+- 本マイルストーン用に active な `CaptureSession` を一件作成し、一ページだけの
+  `captureSequence` として `0` を撮影要求時に予約すること。この値は複数ページの
+  sequence allocator や最終の session lifecycle を確定しない。
+- full-resolution processor と永続 job は本マイルストーンの前提にしない。
+  元写真確定後の job enqueue は行わない。
+
+### 実装範囲
+
+1. Domain と application state
+   - AVFoundation、Vision、GRDB の型を含まない `NormalizedPoint`、
+     `NormalizedQuadrilateral`、`LiveCaptureMetrics`、`LiveCaptureObservation`、
+     `LiveCaptureAdjustmentReason`、`LiveCaptureAdjustment`、
+     `LiveCaptureAnalysisResult`、`LiveCaptureAnalysisSample` を定義する。
+   - `LiveCaptureWorkflowState`、`LiveCaptureWorkflowEvent`、
+     `LiveCaptureWorkflowCommand`、`LiveCaptureWorkflowStateMachine` が安定状態、
+     一件の in-flight capture、元写真 commit 結果を決定的に直列化する。
+   - 遅れて到着した解析または photo callback は、現在の workflow state が受理できる
+     event である場合だけ採用する。
+2. Preview analysis
+   - `AVCaptureVideoDataOutput` は late frame を破棄し、未処理 frame を一件より
+     多く保持しない。
+   - 実 `DetectDocumentSegmentationRequest` から資料候補と正規化四隅を取得する。
+   - 鮮鋭度、輝度、白飛び、黒つぶれ、領域占有率、連続 frame 間の四隅移動量、
+     面積変化、IoU を評価する。
+   - framework 固有型は CameraService と concrete analyzer の内部に閉じ、
+     domain へは値型の解析結果だけを返す。
+3. Provisional threshold set
+   - threshold、解析間隔、安定継続時間を
+     `LiveCaptureProcessingParameters` として注入する。
+   - contract は `schemaVersion`、`profileID`、
+     `analysisIntervalMilliseconds`、`minimumDocumentAreaRatio`、
+     `minimumSharpness`、`minimumMeanLuminance`、`maximumMeanLuminance`、
+     `maximumClippedHighlightRatio`、`maximumCrushedShadowRatio`、
+     `maximumCornerMotion`、`maximumAreaChangeRatio`、
+     `minimumIntersectionOverUnion`、`minimumConsecutiveQualifyingSamples`、
+     `minimumStableDurationMilliseconds` を持つ。
+   - composition root は `provisional()` が返す profile を明示的に注入し、analyzer と
+     state machine が hidden global state から値を取得しない。
+   - test と manual validation で使用した値を validation artifact に記録する。
+   - 実装値を製品合格基準または既定値として扱わない。
+4. Automatic capture
+   - photo output readiness と元写真保存経路の利用可能性を確認し、安定条件の継続後に
+     `searching`、`adjusting`、`stabilizing` から `captureRequested` へ遷移する。
+   - 一つの bounded capture flow につき `AVCapturePhotoOutput` への自動要求を一回だけ
+     発行し、解析 frame の継続到着による二重要求を防ぐ。
+   - `fileDataRepresentation()` の JPEG または HEIC bytes と宣言 file type の形式を
+     CameraService 境界で検証し、再 encode しない。
+5. Original commit
+   - 静止画取得後に `savingOriginal` とし、既存の `OriginalArtifactStore` へ
+     `OriginalCaptureRequest` を渡す。
+   - Page、Artifact、final file、SHA-256、byte 数が durable commit された後だけ
+     `waitingForChange` へ遷移し、撮影完了として表示する。
+   - photo 取得失敗を撮影完了にせず、元写真保存失敗は `storagePaused` として
+     新しい自動撮影を許可しない。
+6. Presentation
+   - live preview 上または隣接領域に `searching`、`adjusting`、`stabilizing`、
+     `captureRequested`、`savingOriginal`、`waitingForChange`、失敗状態を区別して
+     表示する。
+   - 調整が必要な場合は、解析結果の stable reason から利用者が取れる行動を提示する。
+   - `waitingForChange` は本マイルストーンの終端であり、自動的に次ページへ戻さない。
+
+### このマイルストーンで確定しないこと
+
+- `waitingForChange` からの page-change rearm と同一ページの重複判定
+- 複数ページの連続自動撮影、backpressure、一般化した capture sequence allocator
+- product threshold、対象資料群、認識成功率、撮影確定時間の受け入れ値
+- 元写真確定後の full-resolution document detection、segmentation mask、
+  `PipelineRun`、`Job`、`JobAttempt`、scheduler、job enqueue
+- `captureRequested` または `savingOriginal` 中の pause、stop、interruption の最終挙動
+- 自動要求または保存に失敗した後の自動 retry 方針
+- 手動シャッター、意図的な同一ページ再撮影、資料領域の確認と修正
+- 部分遮蔽、隠れた角、低品質結果に対する製品上の合否
+
+### 完了条件
+
+- preview frame が実 `DetectDocumentSegmentationRequest` で解析され、fake detection を
+  UI へ表示しない。
+- analyzer は一件だけの latest-frame buffer を使用し、処理速度を超えた frame を
+  蓄積しない。
+- `LiveCaptureProcessingParameters` を initializer または protocol 境界から注入でき、
+  test が production global constant の書換えに依存しない。
+- 設定された連続合格 sample 数と安定継続時間の両方に達する前は photo request が
+  0 件で、両方の境界へ達した時点で 1 件になり、その後 frame が到着しても
+  1 件のままである。
+- 一つでも設定閾値を外れる frame が到着すると安定判定が reset され、移動中の資料を
+  撮影確定しない。
+- JPEG または HEIC として妥当な encoded bytes だけを `OriginalArtifactStore` へ渡す。
+- state は静止画取得後に `savingOriginal` となり、Page と Artifact の DB commit、
+  final file の publish、hash と byte 数の一致後だけ `waitingForChange` となる。
+- commit 成功後に同じ frame sequence を流し続けても、追加の自動 photo request、
+  Page、Artifact を作らない。
+- photo 取得失敗または保存失敗を撮影完了として表示せず、保存失敗後に追加の自動撮影を
+  発行しない。
+- domain target が AVFoundation、Vision、AppKit、SwiftUI、GRDB を import しない。
+- repository 標準の format、lint、test、debug / release build が成功する。
+
+### 検証方法
+
+- injectable clock と provisional threshold set を使用する state-machine unit test
+  - 候補なし、品質不足、安定開始、安定 reset、安定時間境界を検証する。
+  - 連続合格 sample 数または安定継続時間の一方だけでは photo request が 0 件、
+    両方の境界到達時と到達後が合計 1 件であることを検証する。
+  - 順序外の sample、重複 callback、`waitingForChange` 後の frame を破棄する。
+- 実 Vision と画像 fixture を使用する analyzer test
+  - 資料ありの fixture から有限で画像範囲内の正規化四隅を一件取得する。
+  - 資料なしの fixture を capture-ready としない。
+  - 同一 frame sequence と同一 parameter set から同じ readiness 遷移を得る。
+- CameraService boundary test
+  - photo output delegate の成功を一回だけ application state へ渡す。
+  - JPEG、HEIC の妥当な fixture を受理し、空 bytes、宣言形式と一致しない bytes、
+    現在の workflow state が受理しない遅延 callback を拒否する。
+- 一時 directory の実 SQLite と artifact directory を使用する integration test
+  - 実 Vision fixture、撮影 boundary、実 `OriginalArtifactStore` を接続する。
+  - commit 後の Page、Artifact、capture sequence `0`、UTType、SHA-256、byte 数、
+    final file を照合する。
+  - store failure 時に Page と Artifact を完成扱いせず、追加撮影を抑止する。
+- MacBook 内蔵 camera を使用する manual validation
+  - 資料を動かしている間は撮影せず、停止して configured stability condition を
+    満たすと一回だけ自動撮影する。
+  - UI の状態遷移、保存済み元写真の可読性、同じ資料を保持した場合の無再撮影を確認する。
+  - hardware、OS build、camera format、`profileID`、`schemaVersion`、全 threshold、
+    実行結果を milestone 固有の validation artifact に記録する。
+- `swift build`、`swift build -c release`、`swift test`、`prek run --all-files`
+- `nlx rumdl check --fix`、`git diff --check`、project file / dependency / domain import scan
+
+この検証の成功は、実装した一ページ経路の成立性を示す。AC-002、AC-004、AC-007、
+AC-008 または品質目標への製品適合は、要求ゲートで対象資料群と合格基準を確定し、
+独立した実資料 validation を完了するまで主張しない。
+
 ## 後続候補
 
-次は元写真専用の v1 schema から、汎用 commit group、`PipelineRun`、`Job`、
-`JobAttempt`、producer relation を扱う schema への migration を追加し、active attempt を
-照合する claim/CAS を実装する。その後に、元写真から最初の document detection job を
-enqueue する縦断経路へ進む。
+Milestone 3 の後は、要求ゲートの未決事項を確定したうえで page-change rearm と
+連続撮影を設計する経路、または元写真専用の v1 schema から汎用 commit group、
+`PipelineRun`、`Job`、`JobAttempt`、producer relation へ進み、full-resolution
+document detection job を enqueue する経路が候補になる。今回の承認は、いずれの順序も
+確定しない。
