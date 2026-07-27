@@ -211,6 +211,9 @@ struct PendingFileCommitRecord: Codable, FetchableRecord, PersistableRecord {
     let operation: String
     let artifactSchemaVersion: Int
     let outputRole: String
+    let artifactKind: String
+    let producerJobID: String?
+    let qualityState: String
 
     init(_ commit: PendingOriginalCommit) {
         commitGroupID = commit.commitGroupID.description
@@ -228,38 +231,123 @@ struct PendingFileCommitRecord: Codable, FetchableRecord, PersistableRecord {
         operation = PendingOriginalCommit.operation
         artifactSchemaVersion = PendingOriginalCommit.artifactSchemaVersion
         outputRole = PendingOriginalCommit.outputRole
+        artifactKind = ArtifactKind.original.rawValue
+        producerJobID = nil
+        qualityState = ArtifactQualityState.accepted.rawValue
     }
 
-    func model() throws -> PendingOriginalCommit {
+    init(_ commit: PendingDerivedCommit) {
+        commitGroupID = commit.commitGroupID.description
+        artifactID = commit.artifactID.description
+        sessionID = commit.sessionID.description
+        pageID = commit.pageID.description
+        captureSequence = commit.captureSequence
+        capturedAt = commit.capturedAt
+        stagingRelativePath = commit.stagingRelativePath
+        finalRelativePath = commit.finalRelativePath
+        sha256 = commit.sha256
+        byteCount = commit.byteCount
+        uniformTypeIdentifier = commit.uniformTypeIdentifier
+        createdAt = commit.createdAt
+        operation = PendingDerivedCommit.operation
+        artifactSchemaVersion = PendingDerivedCommit.artifactSchemaVersion
+        outputRole = commit.outputRole
+        artifactKind = commit.kind.rawValue
+        producerJobID = commit.producerJobID?.description
+        qualityState = commit.qualityState.rawValue
+    }
+
+    func model() throws -> PendingFileCommit {
         guard
             let commitGroupIdentifier = UUID(uuidString: commitGroupID),
             let artifactIdentifier = UUID(uuidString: artifactID),
             let sessionIdentifier = UUID(uuidString: sessionID),
             let pageIdentifier = UUID(uuidString: pageID),
-            operation == PendingOriginalCommit.operation,
-            artifactSchemaVersion == PendingOriginalCommit.artifactSchemaVersion,
-            outputRole == PendingOriginalCommit.outputRole
+            artifactSchemaVersion == ArtifactMetadata.currentSchemaVersion,
+            let kind = ArtifactKind(rawValue: artifactKind),
+            let qualityState = ArtifactQualityState(rawValue: qualityState)
         else {
             throw PaperBookPersistenceError.databaseFailure(
                 "Invalid pendingFileCommit record \(commitGroupID)/\(artifactID).",
             )
         }
 
-        return PendingOriginalCommit(
-            commitGroupID: CommitGroupID(rawValue: commitGroupIdentifier),
-            artifactID: ArtifactID(rawValue: artifactIdentifier),
-            sessionID: CaptureSessionID(rawValue: sessionIdentifier),
-            pageID: PageID(rawValue: pageIdentifier),
-            captureSequence: captureSequence,
-            capturedAt: capturedAt,
-            stagingRelativePath: stagingRelativePath,
-            finalRelativePath: finalRelativePath,
-            sha256: sha256,
-            byteCount: byteCount,
-            uniformTypeIdentifier: uniformTypeIdentifier,
-            createdAt: createdAt,
+        if operation == PendingOriginalCommit.operation {
+            guard
+                kind == .original,
+                outputRole == PendingOriginalCommit.outputRole,
+                producerJobID == nil,
+                qualityState == .accepted
+            else {
+                throw PaperBookPersistenceError.databaseFailure(
+                    "Invalid original pendingFileCommit record \(commitGroupID)/\(artifactID).",
+                )
+            }
+            return .original(
+                PendingOriginalCommit(
+                    commitGroupID: CommitGroupID(rawValue: commitGroupIdentifier),
+                    artifactID: ArtifactID(rawValue: artifactIdentifier),
+                    sessionID: CaptureSessionID(rawValue: sessionIdentifier),
+                    pageID: PageID(rawValue: pageIdentifier),
+                    captureSequence: captureSequence,
+                    capturedAt: capturedAt,
+                    stagingRelativePath: stagingRelativePath,
+                    finalRelativePath: finalRelativePath,
+                    sha256: sha256,
+                    byteCount: byteCount,
+                    uniformTypeIdentifier: uniformTypeIdentifier,
+                    createdAt: createdAt,
+                ),
+            )
+        }
+
+        guard operation == PendingDerivedCommit.operation,
+              kind != .original,
+              !outputRole.isEmpty
+        else {
+            throw PaperBookPersistenceError.databaseFailure(
+                "Invalid derived pendingFileCommit record \(commitGroupID)/\(artifactID).",
+            )
+        }
+
+        let producerJobIdentifier: JobID?
+        if let rawProducerJobID = producerJobID {
+            guard let identifier = UUID(uuidString: rawProducerJobID) else {
+                throw PaperBookPersistenceError.databaseFailure(
+                    "Invalid producer job identifier for pending artifact \(artifactID).",
+                )
+            }
+            producerJobIdentifier = JobID(rawValue: identifier)
+        } else {
+            producerJobIdentifier = nil
+        }
+
+        return .derived(
+            PendingDerivedCommit(
+                commitGroupID: CommitGroupID(rawValue: commitGroupIdentifier),
+                artifactID: ArtifactID(rawValue: artifactIdentifier),
+                sessionID: CaptureSessionID(rawValue: sessionIdentifier),
+                pageID: PageID(rawValue: pageIdentifier),
+                captureSequence: captureSequence,
+                capturedAt: capturedAt,
+                stagingRelativePath: stagingRelativePath,
+                finalRelativePath: finalRelativePath,
+                sha256: sha256,
+                byteCount: byteCount,
+                uniformTypeIdentifier: uniformTypeIdentifier,
+                createdAt: createdAt,
+                kind: kind,
+                outputRole: outputRole,
+                producerJobID: producerJobIdentifier,
+                qualityState: qualityState,
+            ),
         )
     }
+}
+
+enum PendingFileCommit {
+    case original(PendingOriginalCommit)
+    case derived(PendingDerivedCommit)
 }
 
 struct PendingOriginalCommit: Equatable {
@@ -318,6 +406,63 @@ struct PendingOriginalCommit: Equatable {
             producerJobID: nil,
             qualityState: .accepted,
         )
+    }
+}
+
+struct PendingDerivedCommit: Equatable {
+    static let operation = "createDerived"
+    static let artifactSchemaVersion = ArtifactMetadata.currentSchemaVersion
+
+    let commitGroupID: CommitGroupID
+    let artifactID: ArtifactID
+    let sessionID: CaptureSessionID
+    let pageID: PageID
+    let captureSequence: Int64
+    let capturedAt: Date
+    let stagingRelativePath: String
+    let finalRelativePath: String
+    let sha256: String
+    let byteCount: Int64
+    let uniformTypeIdentifier: String
+    let createdAt: Date
+    let kind: ArtifactKind
+    let outputRole: String
+    let producerJobID: JobID?
+    let qualityState: ArtifactQualityState
+
+    var artifact: ArtifactMetadata {
+        ArtifactMetadata(
+            id: artifactID,
+            pageID: pageID,
+            kind: kind,
+            outputRole: outputRole,
+            relativePath: finalRelativePath,
+            sha256: sha256,
+            byteCount: byteCount,
+            uniformTypeIdentifier: uniformTypeIdentifier,
+            createdAt: createdAt,
+            producerJobID: producerJobID,
+            qualityState: qualityState,
+        )
+    }
+
+    func matchesReservation(_ other: PendingDerivedCommit) -> Bool {
+        commitGroupID == other.commitGroupID
+            && artifactID == other.artifactID
+            && sessionID == other.sessionID
+            && pageID == other.pageID
+            && captureSequence == other.captureSequence
+            && capturedAt.databaseMilliseconds == other.capturedAt.databaseMilliseconds
+            && stagingRelativePath == other.stagingRelativePath
+            && finalRelativePath == other.finalRelativePath
+            && sha256 == other.sha256
+            && byteCount == other.byteCount
+            && uniformTypeIdentifier == other.uniformTypeIdentifier
+            && createdAt.databaseMilliseconds == other.createdAt.databaseMilliseconds
+            && kind == other.kind
+            && outputRole == other.outputRole
+            && producerJobID == other.producerJobID
+            && qualityState == other.qualityState
     }
 }
 

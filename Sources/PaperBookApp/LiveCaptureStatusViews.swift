@@ -1,6 +1,30 @@
 import PaperBook
 import SwiftUI
 
+struct AutomaticCaptureUnavailableBadge: View {
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .foregroundStyle(.orange)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Automatic capture unavailable")
+                    .font(.headline)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct LiveCaptureStatusBadge: View {
     let status: LiveCaptureStatusDescriptor
 
@@ -27,6 +51,139 @@ struct LiveCaptureStatusBadge: View {
         .padding(.vertical, 10)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct CorrectionFailureBadge: View {
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Corrected image failed")
+                    .font(.headline)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct CaptureCompletionOverlay: View {
+    let pageNumber: Int
+    let pageChangeState: PageChangeEvaluationState?
+    let minimumChangedSampleCount: Int
+    let isPostCaptureDelayActive: Bool
+    let isCorrectionInProgress: Bool
+    let correctionIssueDetail: String?
+    let hasCorrectedImage: Bool
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 54, weight: .semibold))
+                .foregroundStyle(.green)
+
+            Text(
+                isCorrectionInProgress
+                    ? "Page \(pageNumber) captured"
+                    : "Page \(pageNumber) saved",
+            )
+            .font(.title)
+            .fontWeight(.bold)
+
+            Text(completionDetail)
+                .font(.headline)
+
+            Text(
+                "Turn the page. Automatic capture stays locked until "
+                    + "PaperBook confirms that the page content has changed.",
+            )
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 430)
+
+            HStack(spacing: 8) {
+                if isCheckingNewPage {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                }
+
+                Text(pageChangeDetail)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 34)
+        .padding(.vertical, 28)
+        .background(
+            .ultraThickMaterial,
+            in: RoundedRectangle(cornerRadius: 20),
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(.green.opacity(0.45), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            "Page \(pageNumber) saved. Turn the page. "
+                + "Automatic capture is waiting for different content.",
+        )
+    }
+
+    private var isCheckingNewPage: Bool {
+        if isCorrectionInProgress {
+            return true
+        }
+        if isPostCaptureDelayActive {
+            return true
+        }
+        if case .changeCandidate = pageChangeState {
+            return true
+        }
+        return false
+    }
+
+    private var pageChangeDetail: String {
+        if isCorrectionInProgress {
+            return "Correcting and saving the page image"
+        }
+        if isPostCaptureDelayActive {
+            return "Saved — waiting 1 second before checking the next page"
+        }
+        if
+            case let .changeCandidate(consecutiveSampleCount, _) =
+            pageChangeState
+        {
+            return "New page detected — checking "
+                + "\(consecutiveSampleCount)/\(minimumChangedSampleCount)"
+        }
+        return "Waiting for a different page"
+    }
+
+    private var completionDetail: String {
+        if isCorrectionInProgress {
+            return "The original photo is safe. Creating the corrected image…"
+        }
+        if let correctionIssueDetail {
+            return correctionIssueDetail
+        }
+        if hasCorrectedImage {
+            return "The original and corrected images are safely stored."
+        }
+        return "The original photo is safely stored."
     }
 }
 
@@ -172,7 +329,7 @@ struct LiveCaptureStatusDescriptor {
         case .waitingForChange:
             LiveCaptureStatusDescriptor(
                 title: "Page saved",
-                detail: "Automatic capture is complete for this one-page milestone.",
+                detail: "Turn the page. Capture remains locked until the content changes.",
                 symbol: "checkmark.circle.fill",
                 accent: .green,
             )
@@ -221,7 +378,6 @@ struct LiveCaptureStatusDescriptor {
 
     private static let adjustmentPriority: [LiveCaptureAdjustmentReason] = [
         .documentMoving,
-        .insufficientSharpness,
         .documentTooSmall,
         .tooDark,
         .tooBright,
@@ -255,7 +411,7 @@ private extension LiveCaptureAdjustmentReason {
         case .documentMoving:
             "Hold the document still"
         case .insufficientSharpness:
-            "Improve focus"
+            "Adjust the document"
         case .tooDark:
             "Add more light"
         case .tooBright:
@@ -276,7 +432,7 @@ private extension LiveCaptureAdjustmentReason {
         case .documentMoving:
             "Keep the page and camera still until automatic capture starts."
         case .insufficientSharpness:
-            "Hold the page steady and wait for the camera to focus."
+            "Keep the full page visible while the camera checks the document."
         case .tooDark:
             "Increase even lighting across the page."
         case .tooBright:
@@ -297,7 +453,7 @@ private extension LiveCaptureAdjustmentReason {
         case .documentMoving:
             "hand.raised.fill"
         case .insufficientSharpness:
-            "camera.metering.center.weighted"
+            "viewfinder"
         case .tooDark, .crushedShadows:
             "sun.min.fill"
         case .tooBright, .clippedHighlights:

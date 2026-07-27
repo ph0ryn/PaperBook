@@ -27,6 +27,15 @@ struct PaperBookWorkspaceView: View {
                 await libraryViewModel.refreshSummary()
             }
         }
+        .onChange(of: cameraViewModel.completedCorrectionCount) {
+            previousCount, currentCount in
+            guard currentCount > previousCount else {
+                return
+            }
+            Task {
+                await libraryViewModel.refreshSummary()
+            }
+        }
     }
 
     private var cameraContent: some View {
@@ -35,16 +44,64 @@ struct PaperBookWorkspaceView: View {
 
             CameraPreviewView(source: cameraViewModel.previewSource)
 
+            if
+                cameraStatus.isLive,
+                cameraViewModel.captureState == .waitingForChange
+            {
+                CaptureCompletionOverlay(
+                    pageNumber: cameraViewModel.completedCaptureCount,
+                    pageChangeState:
+                    cameraViewModel.pageChangeEvaluationState,
+                    minimumChangedSampleCount:
+                    cameraViewModel.minimumConsecutiveChangedSamples,
+                    isPostCaptureDelayActive:
+                    cameraViewModel.isPostCaptureDelayActive,
+                    isCorrectionInProgress:
+                    cameraViewModel.isCorrectionInProgress,
+                    correctionIssueDetail:
+                    cameraViewModel.correctionIssueDetail,
+                    hasCorrectedImage:
+                    cameraViewModel.completedCorrectionCount
+                        >= cameraViewModel.completedCaptureCount,
+                )
+                .padding(24)
+            }
+
             VStack(spacing: 0) {
-                HStack {
+                HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 12) {
                         CameraStatusBadge(status: cameraStatus)
 
-                        if libraryViewModel.allowsCameraPreview {
+                        if cameraViewModel.automaticCaptureEnabled {
                             LiveCaptureStatusBadge(status: liveCaptureStatus)
+                        } else {
+                            AutomaticCaptureUnavailableBadge(
+                                detail: automaticCaptureUnavailableDetail,
+                            )
+                        }
+
+                        if let correctionIssueDetail =
+                            cameraViewModel.correctionIssueDetail
+                        {
+                            CorrectionFailureBadge(
+                                detail: correctionIssueDetail,
+                            )
                         }
                     }
+
                     Spacer()
+
+                    CameraDevicePicker(
+                        devices: cameraViewModel.cameraDevices,
+                        selectedDeviceID:
+                        cameraViewModel.selectedCameraDeviceID,
+                        selectionIssueDetail:
+                        cameraViewModel.cameraSelectionIssueDetail,
+                        isDisabled:
+                        cameraViewModel.locksCameraSelection
+                            || !cameraViewModel.state.canSelectDevice,
+                        select: cameraViewModel.selectCameraDevice,
+                    )
                 }
 
                 Spacer()
@@ -56,8 +113,8 @@ struct PaperBookWorkspaceView: View {
 
                 CameraControls(
                     cameraState: cameraViewModel.state,
-                    isLibraryReady: libraryViewModel.allowsCameraPreview,
-                    actionsLocked: cameraViewModel.locksCameraControls,
+                    actionsLocked:
+                    cameraViewModel.locksCameraControls,
                     start: cameraViewModel.start,
                     pause: cameraViewModel.pause,
                     resume: cameraViewModel.resume,
@@ -68,14 +125,27 @@ struct PaperBookWorkspaceView: View {
             .padding(24)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Built-in camera preview and automatic capture")
+        .accessibilityLabel("Camera preview and automatic capture")
     }
 
     private var cameraStatus: CameraStatusDescriptor {
-        guard libraryViewModel.allowsCameraPreview else {
-            return CameraStatusDescriptor(libraryState: libraryViewModel.state)
+        CameraStatusDescriptor(
+            cameraState: cameraViewModel.state,
+            videoSignalState: cameraViewModel.videoSignalState,
+        )
+    }
+
+    private var automaticCaptureUnavailableDetail: String {
+        switch libraryViewModel.state {
+        case .idle, .loading:
+            "Waiting for the local library. Camera preview remains available."
+        case .ready:
+            "Preparing automatic recognition and capture."
+        case .recoveryRequired:
+            "The local library needs recovery. Camera preview remains available."
+        case .failed:
+            "The local library could not be opened. Camera preview remains available."
         }
-        return CameraStatusDescriptor(cameraState: cameraViewModel.state)
     }
 
     private var liveCaptureStatus: LiveCaptureStatusDescriptor {
@@ -92,10 +162,7 @@ struct PaperBookWorkspaceView: View {
 
     private func retryLibrary() {
         Task {
-            guard await libraryViewModel.retry() else {
-                return
-            }
-            await cameraViewModel.start()
+            _ = await libraryViewModel.retry()
         }
     }
 }

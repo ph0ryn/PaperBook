@@ -105,6 +105,31 @@ struct CameraLifecycle {
         return true
     }
 
+    mutating func replaceConfiguredDevice(name: String) -> Bool {
+        switch state {
+        case .running, .paused, .interrupted:
+            break
+        case .stopped, .waitingForPermission, .starting, .unavailable:
+            return false
+        }
+        advanceGeneration()
+
+        switch state {
+        case .running:
+            deviceName = name
+            state = .running(deviceName: name)
+        case .paused:
+            deviceName = name
+            state = .paused(deviceName: name)
+        case .interrupted:
+            deviceName = name
+            state = .interrupted(deviceName: name)
+        case .stopped, .waitingForPermission, .starting, .unavailable:
+            preconditionFailure("Unsupported camera state.")
+        }
+        return true
+    }
+
     mutating func markUnavailable(
         _ reason: CameraPreviewUnavailableReason,
         operationGeneration: UInt64,

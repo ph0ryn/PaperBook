@@ -22,7 +22,9 @@
   <key>LSMinimumSystemVersion</key>
   <string>26.0</string>
   <key>NSCameraUsageDescription</key>
-  <string>PaperBook uses the built-in camera to preview, recognize, and photograph documents.</string>
+  <string>PaperBook uses the selected camera to preview, recognize, and photograph documents.</string>
+  <key>NSCameraUseContinuityCameraDeviceType</key>
+  <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

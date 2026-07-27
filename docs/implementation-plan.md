@@ -3,7 +3,8 @@
 ## 文書情報
 
 - 状態: Milestone 1 実装・検証済み、Milestone 2 実装・実機検証済み、
-  Milestone 3 実装・自動検証済み（実資料の実機検証待ち、要求ゲート未通過）
+  Milestone 3 実装・自動検証済み、Milestone 4 実装・検証中
+  （実資料の実機検証待ち、要求ゲート未通過）
 - 対象: 段階的な実装マイルストーン
 - 要求の正本: [`spec.md`](spec.md)
 - 設計の正本: [`architecture.md`](architecture.md)
@@ -420,10 +421,40 @@ library reconciliation が正常に完了し、内蔵 camera preview が running
 AC-008 または品質目標への製品適合は、要求ゲートで対象資料群と合格基準を確定し、
 独立した実資料 validation を完了するまで主張しない。
 
+## Milestone 4: Throughput-first 連続画像取り込み
+
+### 承認と目的
+
+500 ページの資料を先に画像化できる状態を優先する明示指示に基づき、OCR と Markdown を
+今回の実装スライスでは後回しにする。最終製品要求からは削除しない。
+
+### 実装範囲
+
+- 内蔵カメラと iPhone Continuity Camera の選択、選択中 device と映像 signal の表示
+- 元写真確定後の 1000 ms 待機と、中央領域の継続変化による次ページ rearm
+- 直前ページだけを対象とする連続重複防止（`A, A, B` は二ページ、`A, B, A` は三ページ）
+- 複数ページの単調な `captureSequence`
+- 元写真を上書きしない full-resolution 透視補正と、補正 JPEG の別 artifact への
+  durable commit
+- 撮影、保存、補正、待機、ページ交換待ち、補正失敗を区別する UI feedback
+- sharpness metric と contract は互換性のため保持するが、`Improve focus` を
+  自動撮影の blocking gate に使用しない
+
+### 完了条件と検証
+
+- 同じページを保持しても連続保存せず、別ページへ進んだ後の同じ内容は保存できる。
+- 撮影成功後 999 ms までは次ページを評価せず、1000 ms で評価を再開する。
+- 元写真と補正画像が独立した成果物として確定し、補正失敗時も元写真を保持する。
+- 対応 camera の選択 policy、page-change、delay、補正 processor、派生成果物の
+  commit / recovery を自動 test で検証する。
+- repository 標準の format、lint、test、debug / release build を実行し、結果を
+  validation artifact へ追記する。
+
+実資料 500 ページの endurance、後工程と撮影の並行化、backpressure、隠れ角補完、
+補正画像の最終形式、OCR、Markdown、製品品質閾値はこのマイルストーンで確定しない。
+
 ## 後続候補
 
-Milestone 3 の後は、要求ゲートの未決事項を確定したうえで page-change rearm と
-連続撮影を設計する経路、または元写真専用の v1 schema から汎用 commit group、
-`PipelineRun`、`Job`、`JobAttempt`、producer relation へ進み、full-resolution
-document detection job を enqueue する経路が候補になる。今回の承認は、いずれの順序も
-確定しない。
+Milestone 4 の実機連続取り込みを先に検証し、その後に後工程の非同期 job 化、
+backpressure、隠れ角補完、OCR、Markdown、再処理へ進む。順序以外の未決製品仕様は
+要求ゲートで確定する。

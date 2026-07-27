@@ -7,6 +7,7 @@ final class CameraVideoFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBu
     /// This transport size bounds analysis cost; it is not a product quality threshold.
     private static let maximumImageDimension: CGFloat = 640
 
+    private let deviceID: String
     private let continuation: AsyncStream<CameraAnalysisFrame>.Continuation
     private let imageContext = CIContext()
     private let lock = NSLock()
@@ -15,9 +16,11 @@ final class CameraVideoFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBu
     private var isActive = true
 
     init(
+        deviceID: String,
         intervalMilliseconds: Int64,
         continuation: AsyncStream<CameraAnalysisFrame>.Continuation,
     ) {
+        self.deviceID = deviceID
         gate = CameraFrameIntervalGate(
             intervalMilliseconds: intervalMilliseconds,
         )
@@ -72,9 +75,12 @@ final class CameraVideoFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBu
             }
             continuation.yield(
                 CameraAnalysisFrame(
+                    deviceID: deviceID,
                     sequence: sequence,
                     timestampMilliseconds: timestampMilliseconds,
                     image: cgImage,
+                    hasImageSignal:
+                    CameraFrameSignalDetector.hasImageSignal(cgImage),
                 ),
             )
         }

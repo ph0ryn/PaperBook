@@ -94,15 +94,38 @@ struct ArtifactFileStore {
         at url: URL,
         against commit: PendingOriginalCommit,
     ) throws {
+        try verifyFile(
+            at: url,
+            byteCount: commit.byteCount,
+            sha256: commit.sha256,
+        )
+    }
+
+    func verifyFile(
+        at url: URL,
+        against commit: PendingDerivedCommit,
+    ) throws {
+        try verifyFile(
+            at: url,
+            byteCount: commit.byteCount,
+            sha256: commit.sha256,
+        )
+    }
+
+    private func verifyFile(
+        at url: URL,
+        byteCount: Int64,
+        sha256: String,
+    ) throws {
         let fingerprint = try ArtifactFileVerifier.fingerprint(at: url)
 
         guard
-            fingerprint.byteCount == commit.byteCount,
-            fingerprint.sha256 == commit.sha256
+            fingerprint.byteCount == byteCount,
+            fingerprint.sha256 == sha256
         else {
             throw PaperBookPersistenceError.fileVerificationFailed(
-                "\(url.lastPathComponent) expected \(commit.byteCount) bytes and "
-                    + "\(commit.sha256), got \(fingerprint.byteCount) bytes and "
+                "\(url.lastPathComponent) expected \(byteCount) bytes and "
+                    + "\(sha256), got \(fingerprint.byteCount) bytes and "
                     + fingerprint.sha256,
             )
         }
@@ -112,12 +135,35 @@ struct ArtifactFileStore {
         at url: URL,
         commit: PendingOriginalCommit,
     ) -> Bool {
+        fileMatchesCommit(
+            at: url,
+            byteCount: commit.byteCount,
+            sha256: commit.sha256,
+        )
+    }
+
+    func fileMatchesCommit(
+        at url: URL,
+        commit: PendingDerivedCommit,
+    ) -> Bool {
+        fileMatchesCommit(
+            at: url,
+            byteCount: commit.byteCount,
+            sha256: commit.sha256,
+        )
+    }
+
+    func fileMatchesCommit(
+        at url: URL,
+        byteCount: Int64,
+        sha256: String,
+    ) -> Bool {
         guard let fingerprint = try? ArtifactFileVerifier.fingerprint(at: url) else {
             return false
         }
 
-        return fingerprint.byteCount == commit.byteCount
-            && fingerprint.sha256 == commit.sha256
+        return fingerprint.byteCount == byteCount
+            && fingerprint.sha256 == sha256
     }
 
     @discardableResult

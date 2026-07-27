@@ -3,6 +3,22 @@ import PaperBook
 import Testing
 
 struct CameraLifecycleTests {
+    @Test func `camera replacement advances generation and updates the active name`() throws {
+        var lifecycle = try runningLifecycle()
+        let previousGeneration = lifecycle.generation
+
+        let didReplaceDevice = lifecycle.replaceConfiguredDevice(
+            name: "iPhone Camera",
+        )
+
+        #expect(didReplaceDevice)
+        #expect(lifecycle.generation == previousGeneration + 1)
+        #expect(
+            lifecycle.state
+                == .running(deviceName: "iPhone Camera"),
+        )
+    }
+
     @Test func `camera lifecycle follows start pause resume and stop`() throws {
         var lifecycle = CameraLifecycle()
 

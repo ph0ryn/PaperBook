@@ -22,10 +22,18 @@ struct PaperBookApplication: App {
                 libraryViewModel: libraryViewModel,
             )
             .task {
-                guard await libraryViewModel.start() else {
+                await cameraViewModel.start()
+            }
+            .task {
+                await libraryViewModel.start()
+            }
+            .onReceive(libraryViewModel.$state) { state in
+                guard case .ready = state else {
                     return
                 }
-                await cameraViewModel.start()
+                Task {
+                    await cameraViewModel.enableAutomaticCapture()
+                }
             }
             .onDisappear {
                 Task {

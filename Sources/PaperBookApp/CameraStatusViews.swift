@@ -1,6 +1,100 @@
 import PaperBook
 import SwiftUI
 
+struct CameraDevicePicker: View {
+    let devices: [CameraDeviceDescriptor]
+    let selectedDeviceID: String?
+    let selectionIssueDetail: String?
+    let isDisabled: Bool
+    let select: (String) async -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("CAMERA")
+                .font(.caption2)
+                .fontWeight(.bold)
+                .foregroundStyle(.secondary)
+                .tracking(0.8)
+
+            Menu {
+                ForEach(devices) { device in
+                    Button {
+                        Task {
+                            await select(device.id)
+                        }
+                    } label: {
+                        Label(
+                            deviceLabel(device),
+                            systemImage: device.id == selectedDeviceID
+                                ? "checkmark"
+                                : device.kind.symbol,
+                        )
+                    }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(
+                        systemName:
+                        selectedDevice?.kind.symbol ?? "video.fill",
+                    )
+                    .font(.title3)
+                    .frame(width: 24)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Camera input")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(selectedDevice?.name ?? "Choose camera")
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 12)
+
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minWidth: 280)
+                .background(
+                    .ultraThickMaterial,
+                    in: RoundedRectangle(cornerRadius: 14),
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(.white.opacity(0.22), lineWidth: 1)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .disabled(isDisabled || devices.isEmpty)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Camera input")
+            .accessibilityValue(selectedDevice?.name ?? "No camera selected")
+            .accessibilityHint("Choose the built-in camera or a connected iPhone.")
+
+            if let selectionIssueDetail {
+                Text(selectionIssueDetail)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
+        }
+    }
+
+    private var selectedDevice: CameraDeviceDescriptor? {
+        devices.first { $0.id == selectedDeviceID }
+    }
+
+    private func deviceLabel(
+        _ device: CameraDeviceDescriptor,
+    ) -> String {
+        "\(device.name) — \(device.kind.displayName)"
+    }
+}
+
 struct CameraStatusBadge: View {
     let status: CameraStatusDescriptor
 
@@ -56,7 +150,6 @@ struct CameraStatusMessage: View {
 
 struct CameraControls: View {
     let cameraState: CameraPreviewState
-    let isLibraryReady: Bool
     let actionsLocked: Bool
     let start: () async -> Void
     let pause: () async -> Void
@@ -65,41 +158,39 @@ struct CameraControls: View {
     let retry: () async -> Void
 
     var body: some View {
-        if isLibraryReady {
-            HStack(spacing: 12) {
-                if cameraState.canStart {
-                    actionButton("Start camera", symbol: "video.fill", action: start)
-                        .buttonStyle(.borderedProminent)
-                }
-
-                if cameraState.canPause {
-                    actionButton("Pause", symbol: "pause.fill", action: pause)
-                }
-
-                if cameraState.canResume {
-                    actionButton("Resume", symbol: "play.fill", action: resume)
-                        .buttonStyle(.borderedProminent)
-                }
-
-                if cameraState.canRetry {
-                    actionButton("Retry camera", symbol: "arrow.clockwise", action: retry)
-                        .buttonStyle(.borderedProminent)
-                }
-
-                if cameraState.canStop, cameraState.unavailableReason == nil {
-                    actionButton("Stop camera", symbol: "stop.fill", action: stop)
-                }
+        HStack(spacing: 12) {
+            if cameraState.canStart {
+                actionButton("Start camera", symbol: "video.fill", action: start)
+                    .buttonStyle(.borderedProminent)
             }
-            .controlSize(.large)
-            .disabled(actionsLocked)
-            .padding(12)
-            .background(.regularMaterial, in: Capsule())
-            .accessibilityHint(
-                actionsLocked
-                    ? "Camera controls are unavailable while a photo is captured or saved."
-                    : "",
-            )
+
+            if cameraState.canPause {
+                actionButton("Pause", symbol: "pause.fill", action: pause)
+            }
+
+            if cameraState.canResume {
+                actionButton("Resume", symbol: "play.fill", action: resume)
+                    .buttonStyle(.borderedProminent)
+            }
+
+            if cameraState.canRetry {
+                actionButton("Retry camera", symbol: "arrow.clockwise", action: retry)
+                    .buttonStyle(.borderedProminent)
+            }
+
+            if cameraState.canStop, cameraState.unavailableReason == nil {
+                actionButton("Stop camera", symbol: "stop.fill", action: stop)
+            }
         }
+        .controlSize(.large)
+        .disabled(actionsLocked)
+        .padding(12)
+        .background(.regularMaterial, in: Capsule())
+        .accessibilityHint(
+            actionsLocked
+                ? "Camera controls are unavailable while a photo is captured or saved."
+                : "",
+        )
     }
 
     private func actionButton(
@@ -117,6 +208,26 @@ struct CameraControls: View {
     }
 }
 
+private extension CameraDeviceKind {
+    var displayName: String {
+        switch self {
+        case .builtIn:
+            "Built-in"
+        case .continuity:
+            "iPhone"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .builtIn:
+            "laptopcomputer"
+        case .continuity:
+            "iphone"
+        }
+    }
+}
+
 struct CameraStatusDescriptor {
     let title: String
     let shortDetail: String
@@ -126,7 +237,10 @@ struct CameraStatusDescriptor {
     let showsProgress: Bool
     let isLive: Bool
 
-    init(cameraState: CameraPreviewState) {
+    init(
+        cameraState: CameraPreviewState,
+        videoSignalState: CameraVideoSignalState,
+    ) {
         switch cameraState {
         case .stopped:
             self = .stopped
@@ -135,7 +249,10 @@ struct CameraStatusDescriptor {
         case .starting:
             self = .starting
         case let .running(deviceName):
-            self = .running(deviceName: deviceName)
+            self = .running(
+                deviceName: deviceName,
+                videoSignalState: videoSignalState,
+            )
         case let .paused(deviceName):
             self = .paused(deviceName: deviceName)
         case let .interrupted(deviceName):
@@ -145,23 +262,10 @@ struct CameraStatusDescriptor {
         }
     }
 
-    init(libraryState: LibraryViewModel.State) {
-        switch libraryState {
-        case .idle, .loading:
-            self = .preparingLibrary
-        case .ready:
-            self = .stopped
-        case .recoveryRequired:
-            self = .libraryRecoveryRequired
-        case .failed:
-            self = .libraryFailed
-        }
-    }
-
     private static let stopped = CameraStatusDescriptor(
         title: "Camera stopped",
-        shortDetail: "The built-in camera is off",
-        detail: "Start the built-in camera to show its live image here.",
+        shortDetail: "The selected camera is off",
+        detail: "Start the selected camera to show its live image here.",
         symbol: "video.slash.fill",
         accent: .secondary,
     )
@@ -169,7 +273,7 @@ struct CameraStatusDescriptor {
     private static let waitingForPermission = CameraStatusDescriptor(
         title: "Waiting for camera permission",
         shortDetail: "Respond to the macOS permission prompt",
-        detail: "PaperBook will start the built-in camera after access is granted.",
+        detail: "PaperBook will start the selected camera after access is granted.",
         symbol: "hand.raised.fill",
         accent: .orange,
         showsProgress: true,
@@ -177,22 +281,47 @@ struct CameraStatusDescriptor {
 
     private static let starting = CameraStatusDescriptor(
         title: "Starting camera",
-        shortDetail: "Opening the built-in camera",
+        shortDetail: "Opening the selected camera",
         detail: "The camera is not live yet. PaperBook is waiting for the capture session to start.",
         symbol: "video.fill",
         accent: .blue,
         showsProgress: true,
     )
 
-    private static func running(deviceName: String) -> CameraStatusDescriptor {
-        CameraStatusDescriptor(
-            title: "Camera live",
-            shortDetail: deviceName,
-            detail: "Live image from \(deviceName).",
-            symbol: "circle.fill",
-            accent: .green,
-            isLive: true,
-        )
+    private static func running(
+        deviceName: String,
+        videoSignalState: CameraVideoSignalState,
+    ) -> CameraStatusDescriptor {
+        switch videoSignalState {
+        case .inactive, .waitingForFrames:
+            CameraStatusDescriptor(
+                title: "Camera connected",
+                shortDetail: "Waiting for video from \(deviceName)",
+                detail: "PaperBook opened \(deviceName) and is waiting for its first visible frame.",
+                symbol: "video.fill",
+                accent: .blue,
+                showsProgress: true,
+            )
+        case .blankFrames:
+            CameraStatusDescriptor(
+                title: "Waiting for a visible camera image",
+                shortDetail: "\(deviceName) is returning blank video",
+                detail: "Keep the iPhone unlocked and available to Continuity Camera. "
+                    + "A USB connection can make the video link more reliable.",
+                symbol: "video.slash.fill",
+                accent: .orange,
+                showsProgress: true,
+            )
+        case .receivingFrames:
+            CameraStatusDescriptor(
+                title: "Camera live",
+                shortDetail: deviceName,
+                detail: "Live image from \(deviceName).",
+                symbol: "circle.fill",
+                accent: .green,
+                isLive: true,
+            )
+        }
     }
 
     private static func paused(deviceName: String) -> CameraStatusDescriptor {
@@ -223,8 +352,8 @@ struct CameraStatusDescriptor {
             permissionDenied
         case .permissionRestricted:
             permissionRestricted
-        case .builtInCameraNotFound:
-            builtInCameraNotFound
+        case .cameraNotFound:
+            cameraNotFound
         case let .configurationFailed(detail):
             configurationFailed(detail: detail)
         case let .runtimeError(detail):
@@ -234,7 +363,7 @@ struct CameraStatusDescriptor {
 
     private static let permissionDenied = CameraStatusDescriptor(
         title: "Camera access denied",
-        shortDetail: "The built-in camera is off",
+        shortDetail: "Camera access is off",
         detail: "Allow PaperBook in System Settings › Privacy & Security › Camera, then retry.",
         symbol: "hand.raised.slash.fill",
         accent: .red,
@@ -242,16 +371,16 @@ struct CameraStatusDescriptor {
 
     private static let permissionRestricted = CameraStatusDescriptor(
         title: "Camera access restricted",
-        shortDetail: "The built-in camera cannot start",
+        shortDetail: "The selected camera cannot start",
         detail: "Camera access is restricted by this Mac's system policy.",
         symbol: "lock.fill",
         accent: .red,
     )
 
-    private static let builtInCameraNotFound = CameraStatusDescriptor(
-        title: "Built-in camera not found",
-        shortDetail: "No built-in wide-angle camera is available",
-        detail: "PaperBook did not switch to an iPhone or external camera.",
+    private static let cameraNotFound = CameraStatusDescriptor(
+        title: "Camera not found",
+        shortDetail: "No available camera is connected",
+        detail: "Connect a camera or make an iPhone available to Continuity Camera, then retry.",
         symbol: "video.slash.fill",
         accent: .red,
     )
@@ -275,31 +404,6 @@ struct CameraStatusDescriptor {
             accent: .red,
         )
     }
-
-    private static let preparingLibrary = CameraStatusDescriptor(
-        title: "Preparing local library",
-        shortDetail: "Camera has not started",
-        detail: "PaperBook checks the local library before requesting camera access.",
-        symbol: "externaldrive.fill",
-        accent: .blue,
-        showsProgress: true,
-    )
-
-    private static let libraryRecoveryRequired = CameraStatusDescriptor(
-        title: "Camera blocked",
-        shortDetail: "Local library recovery is required",
-        detail: "PaperBook did not request camera access because the local library needs recovery.",
-        symbol: "exclamationmark.triangle.fill",
-        accent: .orange,
-    )
-
-    private static let libraryFailed = CameraStatusDescriptor(
-        title: "Camera blocked",
-        shortDetail: "Local library could not be opened",
-        detail: "Retry the local library before starting the built-in camera.",
-        symbol: "xmark.octagon.fill",
-        accent: .red,
-    )
 
     private init(
         title: String,

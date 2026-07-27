@@ -20,13 +20,6 @@ final class LibraryViewModel: ObservableObject {
         self.runtime = runtime
     }
 
-    var allowsCameraPreview: Bool {
-        guard case .ready = state else {
-            return false
-        }
-        return true
-    }
-
     @discardableResult
     func start() async -> Bool {
         guard case .idle = state else {

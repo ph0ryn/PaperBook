@@ -388,9 +388,6 @@ public enum LiveCaptureAnalysisResult: Equatable, Sendable {
         if metrics.documentAreaRatio < parameters.minimumDocumentAreaRatio {
             reasons.insert(.documentTooSmall)
         }
-        if metrics.sharpness < parameters.minimumSharpness {
-            reasons.insert(.insufficientSharpness)
-        }
         if metrics.meanLuminance < parameters.minimumMeanLuminance {
             reasons.insert(.tooDark)
         }

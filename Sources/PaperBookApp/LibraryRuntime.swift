@@ -1,11 +1,14 @@
 import Foundation
 import PaperBook
 import PaperBookPersistence
+import PaperBookVision
 
 actor LibraryRuntime {
     private var repository: GRDBLibraryRepository?
     private var artifactStore: OriginalArtifactStore?
-    private var singlePageCaptureSession: CaptureSession?
+    private var derivedArtifactStore: ArtifactStore?
+    private var correctionProcessor: DocumentCorrectionProcessor?
+    private var captureSession: CaptureSession?
 
     func start() async throws -> LibraryStartupSnapshot {
         let paths = try PaperBookLibraryPaths.applicationSupport()
@@ -14,11 +17,31 @@ actor LibraryRuntime {
             paths: paths,
             repository: repository,
         )
-        let recoveryReport = try await artifactStore.reconcileLibrary()
+        let derivedArtifactStore = try ArtifactStore(
+            paths: paths,
+            repository: repository,
+        )
+        let correctionProcessor = try DocumentCorrectionProcessor()
+        let originalRecoveryReport = try await artifactStore.reconcileLibrary()
+        let derivedRecoveryReport =
+            try await derivedArtifactStore.reconcilePendingCommits()
+        let recoveryReport = RecoveryReport(
+            recoveredCommitCount:
+            originalRecoveryReport.recoveredCommitCount
+                + derivedRecoveryReport.recoveredCommitCount,
+            quarantinedFiles:
+            originalRecoveryReport.quarantinedFiles
+                + derivedRecoveryReport.quarantinedFiles,
+            issues:
+            originalRecoveryReport.issues
+                + derivedRecoveryReport.issues,
+        )
         let summary = try await repository.summary()
 
         self.repository = repository
         self.artifactStore = artifactStore
+        self.derivedArtifactStore = derivedArtifactStore
+        self.correctionProcessor = correctionProcessor
 
         return LibraryStartupSnapshot(
             rootURL: paths.rootURL,
@@ -27,16 +50,16 @@ actor LibraryRuntime {
         )
     }
 
-    func beginSinglePageCaptureSession() async throws -> CaptureSession {
-        if let singlePageCaptureSession {
-            return singlePageCaptureSession
+    func beginCaptureSession() async throws -> CaptureSession {
+        if let captureSession {
+            return captureSession
         }
         guard let repository else {
             throw LibraryRuntimeError.notReady
         }
 
         let session = try await repository.createSession()
-        singlePageCaptureSession = session
+        captureSession = session
         return session
     }
 
@@ -47,6 +70,34 @@ actor LibraryRuntime {
             throw LibraryRuntimeError.notReady
         }
         return try await artifactStore.commitOriginal(request)
+    }
+
+    func createCorrectedImage(
+        from original: OriginalCommitResult,
+        originalData: Data,
+    ) async throws -> DerivedArtifactCommitResult {
+        guard
+            let derivedArtifactStore,
+            let correctionProcessor
+        else {
+            throw LibraryRuntimeError.notReady
+        }
+
+        let corrected = try await correctionProcessor.process(
+            originalData: originalData,
+        )
+        return try await derivedArtifactStore.commitDerived(
+            DerivedArtifactRequest(
+                pageID: original.page.id,
+                inputArtifactID: original.artifact.id,
+                kind: .correctedImage,
+                outputRole: "corrected",
+                fileExtension: "jpg",
+                uniformTypeIdentifier: "public.jpeg",
+                encodedData: corrected.encodedJPEG,
+                qualityState: corrected.qualityState,
+            ),
+        )
     }
 
     func summary() async throws -> LibrarySummary {

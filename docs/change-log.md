@@ -305,3 +305,36 @@ Milestone 2 は利用者が内蔵 camera の実映像と lifecycle を確認で�
 - 実装・検証結果の記録は、対象資料、製品 threshold、ページ交換、連続撮影、
   full-resolution 処理、pause / stop semantics を確定しない。
 - 製品上の非対象を追加していない。
+
+## 2026-07-27 — CHG-005 Throughput-first 連続取り込み
+
+### 変更概要
+
+- 500 ページの資料を先に画像化できる状態を優先し、連続自動撮影、元写真と補正画像の
+  durable 保存、撮影後 1000 ms の待機を Milestone 4 として実装する。
+- 重複防止を直前ページとの連続比較として明確化する。`A, A, B` は二ページ、
+  `A, B, A` は三ページとして扱う。
+- 対応入力を内蔵カメラと iPhone Continuity Camera とし、一般の外付け
+  Web カメラは対象外とする。
+- sharpness metric と contract は保持するが、利用者判断を妨げていた
+  `Improve focus` を自動撮影の blocking gate から外す。
+- OCR と Markdown は最終要求に残し、今回の実装スライスでは後回しにする。
+
+### 設計とゲートへの影響
+
+- ページ交換は 1000 ms 待機だけでは確定せず、正規化した中央領域の輝度差分と
+  知覚ハッシュが継続して変化した場合だけ rearm する。
+- 補正画像は元写真と別の provisional JPEG artifact として確定する。最終の lossless
+  形式、隠れ角補完、向き判定、品質閾値を確定しない。
+- 現在のスライスは補正中に次ページ判定を待機するため、FR-009 と AC-007 の
+  後工程非同期化への適合は主張しない。
+- 要求ゲートと設計ゲートは未通過のままである。
+
+### 関連 artifact
+
+- 要求: [`spec.md`](spec.md) FR-001、FR-004 から FR-009
+- 設計: [`architecture.md`](architecture.md) CameraService、ページ交換と重複防止、
+  Throughput-first 連続取り込みスライス
+- task: [`implementation-plan.md`](implementation-plan.md) Milestone 4
+- validation: [`automatic-capture-validation.md`](automatic-capture-validation.md) と
+  [`camera-preview-validation.md`](camera-preview-validation.md)

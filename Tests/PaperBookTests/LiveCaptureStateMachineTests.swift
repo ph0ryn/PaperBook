@@ -209,6 +209,84 @@ struct LiveCaptureStateMachineTests {
         #expect(machine.state == .waitingForChange)
     }
 
+    @Test func `confirmed page change rearms a fresh capture generation`() throws {
+        var machine = try captureRequestedMachine()
+        let capturedGeneration = machine.currentGeneration
+        machine.handle(.photoCaptured(generation: capturedGeneration))
+        machine.handle(.durableCommitSucceeded(generation: capturedGeneration))
+        #expect(machine.state == .waitingForChange)
+
+        machine.handle(
+            .pageChangeConfirmed(generation: capturedGeneration),
+        )
+
+        #expect(machine.state == .searching)
+        #expect(machine.currentGeneration != capturedGeneration)
+        #expect(machine.latestAnalysisResult == nil)
+        #expect(machine.qualifyingSampleCount == 0)
+    }
+
+    @Test func `page change cannot rearm before save or from a stale generation`() throws {
+        var machine = try captureRequestedMachine()
+        let capturedGeneration = machine.currentGeneration
+
+        machine.handle(
+            .pageChangeConfirmed(generation: capturedGeneration),
+        )
+        #expect(machine.state == .captureRequested)
+
+        machine.handle(.photoCaptured(generation: capturedGeneration))
+        machine.handle(.durableCommitSucceeded(generation: capturedGeneration))
+        machine.handle(.pause)
+        machine.handle(.resume)
+        let resumedGeneration = machine.currentGeneration
+        #expect(machine.state == .waitingForChange)
+
+        machine.handle(
+            .pageChangeConfirmed(generation: capturedGeneration),
+        )
+        #expect(machine.state == .waitingForChange)
+        #expect(machine.currentGeneration == resumedGeneration)
+    }
+
+    @Test func `a duplicate candidate returns to the page change lock`() throws {
+        var machine = try captureRequestedMachine()
+        let firstGeneration = machine.currentGeneration
+        machine.handle(.photoCaptured(generation: firstGeneration))
+        machine.handle(.durableCommitSucceeded(generation: firstGeneration))
+        machine.handle(.pageChangeConfirmed(generation: firstGeneration))
+        let nextGeneration = machine.currentGeneration
+
+        let ready = try LiveCaptureAnalysisResult.ready(
+            observation: makeObservation(),
+        )
+        #expect(
+            try machine.handle(
+                sample(
+                    generation: nextGeneration,
+                    time: 1000,
+                    result: ready,
+                ),
+            ) == nil,
+        )
+        #expect(
+            try machine.handle(
+                sample(
+                    generation: nextGeneration,
+                    time: 1001,
+                    result: ready,
+                ),
+            ) == .captureOriginal(generation: nextGeneration),
+        )
+
+        machine.handle(
+            .captureCandidateRejected(generation: nextGeneration),
+        )
+
+        #expect(machine.state == .waitingForChange)
+        #expect(machine.currentGeneration == nextGeneration)
+    }
+
     @Test func `photo failure is terminal for the bounded slice`() throws {
         var machine = try captureRequestedMachine()
         let generation = machine.currentGeneration
@@ -239,6 +317,10 @@ struct LiveCaptureStateMachineTests {
                 detail: "The photo output did not return image data.",
             ),
         )
+
+        machine.handle(.captureRetryRequested)
+        #expect(machine.state == .searching)
+        #expect(machine.currentGeneration != generation)
     }
 
     @Test func `durable save failure pauses storage without completing`() throws {

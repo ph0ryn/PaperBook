@@ -44,7 +44,12 @@ func sha256(_ data: Data) -> String {
 }
 
 let legacyFoundationMigrationIdentifier = "foundation-v1"
-let currentFoundationMigrationIdentifier = "v1_libraryFoundation"
+let previousCurrentMigrationIdentifier =
+    "v1_libraryFoundation"
+let currentFoundationMigrationIdentifier =
+    "v2_mergeLegacyFoundation"
+let derivedArtifactMigrationIdentifier =
+    "v3_genericArtifactCommit"
 
 let legacyFoundationMigrationSQL = """
 CREATE TABLE sessions (
@@ -165,6 +170,41 @@ func installLegacyFoundation(
         )
         try populate?(database)
     }
+}
+
+func installCurrentFoundationV1(
+    in databaseQueue: DatabaseQueue,
+    populate: ((Database) throws -> Void)? = nil,
+) throws {
+    try databaseQueue.write { database in
+        try database.execute(sql: LibrarySchema.v1Migration)
+        try database.execute(
+            sql: """
+            CREATE TABLE IF NOT EXISTS grdb_migrations (
+                identifier TEXT NOT NULL PRIMARY KEY
+            );
+            INSERT INTO grdb_migrations (identifier) VALUES (?);
+            """,
+            arguments: [previousCurrentMigrationIdentifier],
+        )
+        try populate?(database)
+    }
+}
+
+func insertLegacySession(
+    in database: Database,
+    id: String,
+    state: String,
+    startedAt: Double,
+    endedAt: Double?,
+) throws {
+    try database.execute(
+        sql: """
+        INSERT INTO sessions (id, state, started_at, ended_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        arguments: [id, state, startedAt, endedAt],
+    )
 }
 
 func migrationIdentifiers(

@@ -11,7 +11,7 @@ public struct DatabaseSettings: Equatable, Sendable {
 }
 
 public actor GRDBLibraryRepository: LibraryRepository {
-    private let databasePool: DatabasePool
+    let databasePool: DatabasePool
 
     public init(databaseURL: URL) throws {
         try FileManager.default.createDirectory(
@@ -64,6 +64,16 @@ public actor GRDBLibraryRepository: LibraryRepository {
                     .order(Column("captureSequence"))
                     .fetchAll(database)
                     .map { try $0.model() }
+            }
+        }
+    }
+
+    public func page(id: PageID) throws -> CapturedPage? {
+        try performDatabaseOperation {
+            try databasePool.read { database in
+                try PageRecord
+                    .fetchOne(database, key: id.description)?
+                    .model()
             }
         }
     }
@@ -183,17 +193,6 @@ public actor GRDBLibraryRepository: LibraryRepository {
         }
     }
 
-    func pendingOriginalCommits() throws -> [PendingOriginalCommit] {
-        try performDatabaseOperation {
-            try databasePool.read { database in
-                try PendingFileCommitRecord
-                    .order(Column("createdAt"), Column("artifactID"))
-                    .fetchAll(database)
-                    .map { try $0.model() }
-            }
-        }
-    }
-
     func artifacts() throws -> [ArtifactMetadata] {
         try performDatabaseOperation {
             try databasePool.read { database in
@@ -269,8 +268,9 @@ public actor GRDBLibraryRepository: LibraryRepository {
                     throw PaperBookPersistenceError.pendingCommitNotFound
                 }
 
-                let storedCommit = try record.model()
-                guard storedCommit.matchesReservation(commit) else {
+                guard case let .original(storedCommit) = try record.model(),
+                      storedCommit.matchesReservation(commit)
+                else {
                     throw PaperBookPersistenceError.pendingCommitChanged
                 }
 
@@ -302,7 +302,9 @@ public actor GRDBLibraryRepository: LibraryRepository {
                     throw PaperBookPersistenceError.pendingCommitNotFound
                 }
 
-                guard try record.model().matchesReservation(commit) else {
+                guard case let .original(storedCommit) = try record.model(),
+                      storedCommit.matchesReservation(commit)
+                else {
                     throw PaperBookPersistenceError.pendingCommitChanged
                 }
 
@@ -313,7 +315,7 @@ public actor GRDBLibraryRepository: LibraryRepository {
         }
     }
 
-    private func performDatabaseOperation<T>(_ operation: () throws -> T) throws -> T {
+    func performDatabaseOperation<T>(_ operation: () throws -> T) throws -> T {
         do {
             return try operation()
         } catch let error as PaperBookPersistenceError {

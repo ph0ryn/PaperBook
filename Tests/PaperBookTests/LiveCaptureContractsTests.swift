@@ -182,8 +182,16 @@ struct LiveCaptureContractsTests {
             return
         }
         #expect(reasons.contains(.documentMoving))
-        #expect(reasons.contains(.insufficientSharpness))
+        #expect(!reasons.contains(.insufficientSharpness))
         #expect(reasons.contains(.tooDark))
+
+        let lowSharpnessStable = try makeObservation(sharpness: 0.01)
+        #expect(
+            LiveCaptureAnalysisResult.classify(
+                observation: lowSharpnessStable,
+                using: parameters,
+            ) == .ready(observation: lowSharpnessStable),
+        )
 
         let readyObservation = try makeObservation()
         #expect(

@@ -14,10 +14,18 @@ public actor CameraService {
         frameStream
     }
 
+    public nonisolated var deviceSnapshots: AsyncStream<CameraDeviceSnapshot> {
+        deviceSnapshotStream
+    }
+
     private nonisolated let stateStream: AsyncStream<CameraPreviewState>
     private let stateContinuation: AsyncStream<CameraPreviewState>.Continuation
     private nonisolated let frameStream: AsyncStream<CameraAnalysisFrame>
     private let frameContinuation: AsyncStream<CameraAnalysisFrame>.Continuation
+    private nonisolated let deviceSnapshotStream:
+        AsyncStream<CameraDeviceSnapshot>
+    private let deviceSnapshotContinuation:
+        AsyncStream<CameraDeviceSnapshot>.Continuation
     private let sessionQueue = DispatchSerialQueue(label: "com.ph0ryn.paperbook.camera-session")
     private let videoDelegateQueue = DispatchQueue(
         label: "com.ph0ryn.paperbook.camera-video-delegate",
@@ -27,9 +35,11 @@ public actor CameraService {
     )
     private let captureSession: AVCaptureSession
     private let authorization: CameraAuthorizationClient
+    private let deviceDiscoverySession: AVCaptureDevice.DiscoverySession
 
     private var lifecycle = CameraLifecycle()
     private var analysisIntervalMilliseconds: Int64?
+    private var selectedDeviceID: String?
     private var activeVideoInput: AVCaptureDeviceInput?
     private var activeVideoOutput: AVCaptureVideoDataOutput?
     private var activePhotoOutput: AVCapturePhotoOutput?
@@ -48,6 +58,15 @@ public actor CameraService {
 
     init(authorization: CameraAuthorizationClient) {
         let captureSession = AVCaptureSession()
+        let deviceDiscoverySession = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [
+                .builtInWideAngleCamera,
+                .continuityCamera,
+                .external,
+            ],
+            mediaType: .video,
+            position: .unspecified,
+        )
         let (stateStream, stateContinuation) = AsyncStream.makeStream(
             of: CameraPreviewState.self,
             bufferingPolicy: .bufferingNewest(1),
@@ -56,16 +75,41 @@ public actor CameraService {
             of: CameraAnalysisFrame.self,
             bufferingPolicy: .bufferingNewest(1),
         )
+        let (deviceSnapshotStream, deviceSnapshotContinuation) =
+            AsyncStream.makeStream(
+                of: CameraDeviceSnapshot.self,
+                bufferingPolicy: .bufferingNewest(1),
+            )
+        let initialDevices = Self.descriptors(
+            for: deviceDiscoverySession.devices,
+        )
+        let preferredDeviceID = AVCaptureDevice.userPreferredCamera?.uniqueID
+        let initialSelectedDeviceID =
+            CameraDeviceSelectionPolicy.resolvedDeviceID(
+                devices: initialDevices,
+                requestedDeviceID: nil,
+                preferredDeviceID: preferredDeviceID,
+            )
 
         self.captureSession = captureSession
         self.authorization = authorization
+        self.deviceDiscoverySession = deviceDiscoverySession
         self.stateStream = stateStream
         self.stateContinuation = stateContinuation
         self.frameStream = frameStream
         self.frameContinuation = frameContinuation
+        self.deviceSnapshotStream = deviceSnapshotStream
+        self.deviceSnapshotContinuation = deviceSnapshotContinuation
+        selectedDeviceID = initialSelectedDeviceID
         previewSource = DefaultCameraPreviewSource(session: captureSession)
 
         stateContinuation.yield(.stopped)
+        deviceSnapshotContinuation.yield(
+            CameraDeviceSnapshot(
+                devices: initialDevices,
+                selectedDeviceID: initialSelectedDeviceID,
+            ),
+        )
     }
 
     deinit {
@@ -75,6 +119,7 @@ public actor CameraService {
         activeVideoDelegate?.invalidate()
         stateContinuation.finish()
         frameContinuation.finish()
+        deviceSnapshotContinuation.finish()
     }
 
     public func configure(
@@ -137,6 +182,50 @@ public actor CameraService {
 
     public func retry() async {
         await beginStart(isRetry: true)
+    }
+
+    public func selectDevice(id: String) throws {
+        let availableDevices = deviceDiscoverySession.devices
+        guard
+            let device = availableDevices.first(where: { $0.uniqueID == id })
+        else {
+            throw CameraDeviceSelectionError.deviceUnavailable(id: id)
+        }
+        guard device.isConnected else {
+            throw CameraDeviceSelectionError.deviceUnavailable(id: id)
+        }
+        guard !device.isSuspended else {
+            throw CameraDeviceSelectionError.deviceSuspended(
+                deviceName: device.localizedName,
+            )
+        }
+        guard Self.isSupportedCamera(device) else {
+            throw CameraDeviceSelectionError.deviceUnavailable(id: id)
+        }
+
+        switch lifecycle.state {
+        case .stopped, .unavailable:
+            selectedDeviceID = id
+            rememberPreferredCamera(device)
+            publishDeviceSnapshot()
+        case .running, .paused:
+            guard pendingPhotoCapture == nil else {
+                throw CameraDeviceSelectionError
+                    .cameraStateDoesNotAllowSelection
+            }
+            let previousState = lifecycle.state
+            try replaceVideoInput(with: device)
+            selectedDeviceID = id
+            _ = lifecycle.replaceConfiguredDevice(
+                name: device.localizedName,
+            )
+            rememberPreferredCamera(device)
+            publishStateIfChanged(from: previousState)
+            publishDeviceSnapshot()
+        case .waitingForPermission, .starting, .interrupted:
+            throw CameraDeviceSelectionError
+                .cameraStateDoesNotAllowSelection
+        }
     }
 
     public func capturePhoto() async throws -> CameraCapturedPhoto {
@@ -203,6 +292,7 @@ private extension CameraService {
         }
 
         ensureSessionObservers()
+        publishDeviceSnapshot()
 
         let decision = CameraAuthorizationDecision.evaluate(
             authorization.status(),
@@ -271,7 +361,7 @@ private extension CameraService {
 
     private func startFreshSession(operationGeneration: UInt64) {
         do {
-            let deviceName = try configureBuiltInCamera()
+            let deviceName = try configureSelectedCamera()
             guard
                 lifecycle.recordConfiguredDevice(
                     name: deviceName,
@@ -290,14 +380,14 @@ private extension CameraService {
         } catch {
             transitionToUnavailable(
                 .configurationFailed(
-                    detail: "The built-in camera could not be configured.",
+                    detail: "The selected camera could not be configured.",
                 ),
                 operationGeneration: operationGeneration,
             )
         }
     }
 
-    private func configureBuiltInCamera() throws -> String {
+    private func configureSelectedCamera() throws -> String {
         guard let analysisIntervalMilliseconds else {
             throw CameraConfigurationError(
                 reason: .configurationFailed(
@@ -305,17 +395,27 @@ private extension CameraService {
                 ),
             )
         }
-        guard
-            let device = AVCaptureDevice.default(
-                .builtInWideAngleCamera,
-                for: .video,
-                position: .unspecified,
+        let availableDevices = deviceDiscoverySession.devices
+        let descriptors = Self.descriptors(for: availableDevices)
+        let resolvedDeviceID =
+            CameraDeviceSelectionPolicy.resolvedDeviceID(
+                devices: descriptors,
+                requestedDeviceID: selectedDeviceID,
+                preferredDeviceID: AVCaptureDevice.userPreferredCamera?.uniqueID,
             )
+        guard
+            let resolvedDeviceID,
+            let device = availableDevices.first(where: {
+                $0.uniqueID == resolvedDeviceID
+            }),
+            Self.isSupportedCamera(device)
         else {
             throw CameraConfigurationError(
-                reason: .builtInCameraNotFound,
+                reason: .cameraNotFound,
             )
         }
+        selectedDeviceID = resolvedDeviceID
+        publishDeviceSnapshot()
 
         let input: AVCaptureDeviceInput
         do {
@@ -324,7 +424,7 @@ private extension CameraService {
             let nsError = error as NSError
             throw CameraConfigurationError(
                 reason: .configurationFailed(
-                    detail: "The built-in camera input could not be created "
+                    detail: "The \(device.localizedName) input could not be created "
                         + "(\(nsError.domain) \(nsError.code)).",
                 ),
             )
@@ -334,6 +434,7 @@ private extension CameraService {
         videoOutput.alwaysDiscardsLateVideoFrames = true
 
         let videoDelegate = CameraVideoFrameDelegate(
+            deviceID: device.uniqueID,
             intervalMilliseconds: analysisIntervalMilliseconds,
             continuation: frameContinuation,
         )
@@ -352,7 +453,7 @@ private extension CameraService {
         guard captureSession.canAddInput(input) else {
             throw CameraConfigurationError(
                 reason: .configurationFailed(
-                    detail: "The built-in camera input could not be added to the capture session.",
+                    detail: "The \(device.localizedName) input could not be added to the capture session.",
                 ),
             )
         }
@@ -389,6 +490,89 @@ private extension CameraService {
         activePhotoOutput = photoOutput
         activeVideoDelegate = videoDelegate
         return device.localizedName
+    }
+
+    private func replaceVideoInput(
+        with device: AVCaptureDevice,
+    ) throws {
+        guard activeVideoInput?.device.uniqueID != device.uniqueID else {
+            return
+        }
+        guard
+            let activeVideoInput,
+            let activeVideoOutput,
+            let analysisIntervalMilliseconds
+        else {
+            throw CameraDeviceSelectionError
+                .cameraStateDoesNotAllowSelection
+        }
+
+        let replacementInput: AVCaptureDeviceInput
+        do {
+            replacementInput = try AVCaptureDeviceInput(device: device)
+        } catch {
+            throw CameraDeviceSelectionError.inputCreationFailed(
+                deviceName: device.localizedName,
+            )
+        }
+
+        captureSession.beginConfiguration()
+        captureSession.removeInput(activeVideoInput)
+
+        guard captureSession.canAddInput(replacementInput) else {
+            let didRollback = captureSession.canAddInput(activeVideoInput)
+            if didRollback {
+                captureSession.addInput(activeVideoInput)
+            }
+            captureSession.commitConfiguration()
+
+            guard didRollback else {
+                let previousState = lifecycle.state
+                _ = lifecycle.runtimeFailed(
+                    detail:
+                    "The camera input could not be replaced and the previous input could not be restored.",
+                )
+                resetCapturePipeline()
+                publishStateIfChanged(from: previousState)
+                throw CameraDeviceSelectionError.inputRollbackFailed(
+                    previousDeviceName: activeVideoInput.device.localizedName,
+                    requestedDeviceName: device.localizedName,
+                )
+            }
+
+            throw CameraDeviceSelectionError.inputReplacementFailed(
+                deviceName: device.localizedName,
+            )
+        }
+
+        captureSession.addInput(replacementInput)
+        replaceVideoDelegate(
+            for: activeVideoOutput,
+            deviceID: device.uniqueID,
+            intervalMilliseconds: analysisIntervalMilliseconds,
+        )
+        captureSession.commitConfiguration()
+        self.activeVideoInput = replacementInput
+    }
+
+    private func replaceVideoDelegate(
+        for output: AVCaptureVideoDataOutput,
+        deviceID: String,
+        intervalMilliseconds: Int64,
+    ) {
+        activeVideoDelegate?.invalidate()
+        output.setSampleBufferDelegate(nil, queue: nil)
+
+        let replacementDelegate = CameraVideoFrameDelegate(
+            deviceID: deviceID,
+            intervalMilliseconds: intervalMilliseconds,
+            continuation: frameContinuation,
+        )
+        output.setSampleBufferDelegate(
+            replacementDelegate,
+            queue: videoDelegateQueue,
+        )
+        activeVideoDelegate = replacementDelegate
     }
 
     private func startConfiguredSession(operationGeneration: UInt64) {
@@ -535,6 +719,56 @@ private extension CameraService {
         }
         stateContinuation.yield(lifecycle.state)
     }
+
+    private func publishDeviceSnapshot() {
+        let devices = Self.descriptors(
+            for: deviceDiscoverySession.devices,
+        )
+        let visibleSelectedDeviceID = selectedDeviceID.flatMap { id in
+            devices.contains(where: { $0.id == id }) ? id : nil
+        }
+        deviceSnapshotContinuation.yield(
+            CameraDeviceSnapshot(
+                devices: devices,
+                selectedDeviceID: visibleSelectedDeviceID,
+            ),
+        )
+    }
+
+    private func rememberPreferredCamera(_ device: AVCaptureDevice) {
+        AVCaptureDevice.userPreferredCamera = device
+    }
+
+    private nonisolated static func descriptors(
+        for devices: [AVCaptureDevice],
+    ) -> [CameraDeviceDescriptor] {
+        CameraDeviceSelectionPolicy.ordered(
+            devices
+                .compactMap { device in
+                    guard isSupportedCamera(device) else {
+                        return nil
+                    }
+
+                    return CameraDeviceDescriptor(
+                        id: device.uniqueID,
+                        name: device.localizedName,
+                        kind: device.isContinuityCamera
+                            ? .continuity
+                            : .builtIn,
+                    )
+                },
+        )
+    }
+
+    private nonisolated static func isSupportedCamera(
+        _ device: AVCaptureDevice,
+    ) -> Bool {
+        device.hasMediaType(.video)
+            && device.isConnected
+            && !device.isSuspended
+            && (device.isContinuityCamera
+                || device.deviceType == .builtInWideAngleCamera)
+    }
 }
 
 extension CameraService {
@@ -593,6 +827,40 @@ extension CameraService {
                     )
                 }
             },
+            notificationCenter.addObserver(
+                forName: AVCaptureDevice.wasConnectedNotification,
+                object: nil,
+                queue: nil,
+            ) { [weak self] notification in
+                guard
+                    let device = notification.object as? AVCaptureDevice,
+                    device.hasMediaType(.video)
+                else {
+                    return
+                }
+                Task {
+                    await self?.handleDeviceEvent(.connected)
+                }
+            },
+            notificationCenter.addObserver(
+                forName: AVCaptureDevice.wasDisconnectedNotification,
+                object: nil,
+                queue: nil,
+            ) { [weak self] notification in
+                guard
+                    let device = notification.object as? AVCaptureDevice,
+                    device.hasMediaType(.video)
+                else {
+                    return
+                }
+                let id = device.uniqueID
+                let name = device.localizedName
+                Task {
+                    await self?.handleDeviceEvent(
+                        .disconnected(id: id, name: name),
+                    )
+                }
+            },
         ]
     }
 
@@ -634,6 +902,34 @@ extension CameraService {
         publishStateIfChanged(from: previousState)
     }
 
+    private func handleDeviceEvent(_ event: CameraDeviceEvent) {
+        switch event {
+        case .connected:
+            publishDeviceSnapshot()
+        case let .disconnected(id, name):
+            guard activeVideoInput?.device.uniqueID == id else {
+                publishDeviceSnapshot()
+                return
+            }
+
+            let previousState = lifecycle.state
+            cancelPendingPhotoCapture(
+                detail: "The photo capture was cancelled because \(name) disconnected.",
+            )
+            guard
+                lifecycle.runtimeFailed(
+                    detail: "The selected camera \(name) disconnected.",
+                )
+            else {
+                publishDeviceSnapshot()
+                return
+            }
+            resetCapturePipeline()
+            publishStateIfChanged(from: previousState)
+            publishDeviceSnapshot()
+        }
+    }
+
     private nonisolated static func runtimeErrorDetail(
         _ notification: Notification,
     ) -> String {
@@ -664,6 +960,11 @@ private enum CameraSessionEvent {
     case interrupted
     case interruptionEnded
     case runtimeError(detail: String)
+}
+
+private enum CameraDeviceEvent {
+    case connected
+    case disconnected(id: String, name: String)
 }
 
 private extension CameraAuthorizationClient {

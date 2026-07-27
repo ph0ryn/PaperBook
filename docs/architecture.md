@@ -23,7 +23,8 @@
 
 - 利用者は本人のみとし、現在の MacBook Air M4 で使用する。
 - 対応環境は macOS 26 以降の Apple Silicon Mac とする。
-- 撮影入力は MacBook の内蔵カメラに限定する。
+- 撮影入力は MacBook の内蔵カメラと iPhone の Continuity Camera に限定する。
+  一般の外付け Web カメラは対象外とする。
 - 初期の品質評価対象は、日本語および英語の横書き印刷物とする。
 - 初期処理は完全にローカルで実行し、同じ保存済み入力から追跡可能な結果を生成する。
 - 曲面補正、縦書き、手書き、数式は初期品質ゲートに含めない。ただし、後から処理器を
@@ -106,7 +107,7 @@ flowchart LR
     Repository["Repository<br/>GRDB"]
   end
 
-  CameraDevice["MacBook 内蔵カメラ"]
+  CameraDevice["MacBook 内蔵カメラ<br/>iPhone Continuity Camera"]
   Files["Application Support<br/>Immutable Artifacts"]
   SQLite["Library.sqlite"]
 
@@ -151,12 +152,15 @@ flowchart LR
 #### CameraService
 
 - `AVCaptureSession`、input、video output、photo output を一つの専用実行文脈で所有する。
-- `AVCaptureDeviceType.builtInWideAngleCamera` を明示して内蔵カメラを選び、
-  Continuity Camera を誤選択しない。
+- 接続中かつ停止状態でない内蔵カメラと Continuity Camera だけを列挙し、一般の
+  外付け Web カメラを候補に含めない。
+- iPhone が `.external` として列挙される場合も `isContinuityCamera` で判別する。
+- 利用者の明示選択、利用可能な `userPreferredCamera`、内蔵カメラの順に選択し、
+  stable device ID で選択を追跡する。
 - `AVCaptureVideoDataOutput` から最新の preview frame を LiveCaptureAnalyzer へ渡す。
 - `AVCapturePhotoOutput` から符号化済みの元写真 bytes と撮影 metadata を返す。
 - preview の frame callback では保存、OCR、DB 書込みを実行しない。
-- preview-only milestone では session と built-in camera input だけを構成する。
+- preview-only milestone では session と選択した対応 camera input だけを構成する。
   video output、photo output、解析、撮影 command は無効にする。
 - 一ページ限定の自動撮影 milestone では、対応する application state と元写真の
   durable commit 経路が利用可能になった後だけ video output、photo output、解析、
@@ -237,8 +241,10 @@ stateDiagram-v2
 
 - `waitingForPermission`、`starting`、`running`、`paused`、`stopped`、
   `interrupted`、`unavailable` を transient domain state として UI へ公開する。
-- `unavailable` は permission denied、permission restricted、built-in device missing、
+- `unavailable` は permission denied、permission restricted、supported device missing、
   configuration failure、runtime error を stable reason で区別する。
+- 映像 signal は inactive、frame 待ち、blank frame、受信中を区別し、session が
+  running であることだけを live 映像の証拠として表示しない。
 - `running` は `AVCaptureSession` の running 状態を確認した後だけ公開する。
 - library reconciliation が未完了または recovery-required の場合は start を許可しない。
 - preview-only milestone の pause / resume / stop は camera resource の lifecycle であり、
@@ -247,6 +253,8 @@ stateDiagram-v2
   固定せず、今回の実装値を change-control 対象として記録する。
 - camera 使用理由は SwiftPM linker 設定で executable の `__TEXT,__info_plist` へ埋め込み、
   SwiftPM 以外の project 定義を追加しない。
+- Continuity Camera を明示的な撮影入力として扱うため、
+  `NSCameraUseContinuityCameraDeviceType` も同じ embedded Info.plist へ含める。
 - preview milestone の local executable は App Sandbox と Hardened Runtime を
   有効化しない。将来いずれかを有効化する場合は、distribution packaging と signing の
   設計で `com.apple.security.device.camera` entitlement を明示的に付与する。
@@ -269,7 +277,7 @@ preview の候補は撮影判断に使用する transient state であり、永�
 
 - library migration、integrity check、file reconciliation が成功し、
   `OriginalArtifactStore` が利用可能であること。
-- built-in camera の preview state が `running` であること。
+- 選択した対応 camera の preview state が `running` であること。
 - 一ページ限定 flow 用の active `CaptureSession` が一件存在すること。
 - `LiveCaptureStateMachine` が最新の analysis sample、一件の capture request、
   photo result、元写真 commit result を直列化できること。
@@ -369,7 +377,35 @@ photo 取得失敗は Page または Artifact を作らず、同じ flow で追�
   最終 semantics
 - 手動撮影、意図的な同一ページ再撮影、自動失敗後の retry UX
 
+### Throughput-first 連続取り込みスライス
+
+500 ページ規模の資料を先に画像化できる状態を優先し、Milestone 3 の後続として次を
+一つの縦断経路に接続する。この実装順序は、OCR と Markdown を最終要求から削除せず、
+今回のスライスでは後回しにする変更である。
+
+- 元写真の durable commit 成功後、ページ番号と保存状態を UI へ表示する。
+- 静止画取得成功から 1000 ms は次ページ判定を開始しない。待機後も時間だけでは
+  rearm せず、正規化した中央領域の輝度差分と知覚ハッシュの継続変化を要求する。
+- 重複防止は直前に確定したページとの連続比較とする。`A, A, B` は `A, B` の二ページ、
+  `A, B, A` は三ページとして保存できる。
+- 新ページを確定するたびに単調増加する `captureSequence` を割り当てる。
+- 元写真を変更せず、full-resolution 入力の EXIF orientation を正規化して
+  `CIPerspectiveCorrection` を適用し、補正画像を別の durable artifact として保存する。
+- 現在の補正スライスは JPEG を provisional な派生成果物として保存する。最終設計の
+  lossless PNG、隠れ角補完、向き判定、品質基準を確定したものではない。
+- 補正失敗時も確定済み元写真を保持し、失敗状態を UI へ表示する。
+- UI は選択中のカメラ、接続・映像 signal、撮影、保存、補正、1000 ms 待機、
+  ページ交換待ちを区別する。
+
+現在のスライスは補正処理中に次ページ判定を待機する。FR-009 と AC-007 が要求する
+後工程と撮影の独立実行、backpressure、500 ページの実資料 endurance は未検証であり、
+このスライスの成立だけで適合を主張しない。
+
 ### カメラ入力
+
+対応入力は内蔵カメラと Continuity Camera である。UI は利用可能な対応入力を明示し、
+選択中の device を表示する。切替中は解析を停止し、新しい device の frame だけを
+受理する。一般の外付け Web カメラは列挙対象にしない。
 
 現在の MacBook Air M4 で AVFoundation が公開する内蔵カメラ形式は、最大で
 `1760x1328`、`1328x1760`、`1552x1552`、または `1920x1080` である。
@@ -388,8 +424,12 @@ continuous auto exposure、auto white balance、continuous auto white balance �
 3. `DetectDocumentSegmentationRequest` で資料候補と四隅を取得する。
 4. Accelerate で Laplacian 分散、輝度 histogram、白飛び、黒つぶれを計算する。
 5. 連続 frame 間の四隅移動量、面積変化、IoU を計算する。
-6. 文書領域、安定性、鮮鋭度、輝度、領域占有率、photo output readiness が
-   すべて基準を満たした状態が継続した場合に自動撮影する。
+6. 文書領域、安定性、輝度、領域占有率、photo output readiness がすべて基準を
+   満たした状態が継続した場合に自動撮影する。
+
+鮮鋭度 metric と versioned contract は観測・互換性のため保持するが、現在の
+throughput-first スライスでは `Improve focus` を blocking gate に使用しない。
+鮮鋭度の製品品質基準は要求ゲートで未決のままとする。
 
 閾値、解析間隔、継続時間は `LiveCaptureProcessingParameters` として version 管理し、
 実資料 fixture から決定する。architecture 内へ未検証の数値を固定しない。

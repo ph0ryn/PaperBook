@@ -14,10 +14,13 @@ public enum LiveCaptureWorkflowState: Equatable, Sendable {
 public enum LiveCaptureEvent: Equatable, Sendable {
     case start
     case analysis(LiveCaptureAnalysisSample)
+    case captureCandidateRejected(generation: UInt64)
     case photoCaptured(generation: UInt64)
     case photoCaptureFailed(generation: UInt64, detail: String)
     case durableCommitSucceeded(generation: UInt64)
     case durableCommitFailed(generation: UInt64, detail: String)
+    case pageChangeConfirmed(generation: UInt64)
+    case captureRetryRequested
     case storageRecovered
     case pause
     case resume
@@ -53,6 +56,7 @@ public struct LiveCaptureStateMachine: Equatable, Sendable {
     }
 
     @discardableResult
+    // swiftlint:disable:next cyclomatic_complexity
     public mutating func handle(
         _ event: LiveCaptureEvent,
     ) -> LiveCaptureCommand? {
@@ -64,6 +68,13 @@ public struct LiveCaptureStateMachine: Equatable, Sendable {
             beginGeneration(in: .searching)
         case let .analysis(sample):
             return handleAnalysis(sample)
+        case let .captureCandidateRejected(eventGeneration):
+            guard accepts(eventGeneration, in: .captureRequested) else {
+                return nil
+            }
+            state = .waitingForChange
+            latestAnalysisResult = nil
+            resetQualification()
         case let .photoCaptured(eventGeneration):
             guard accepts(eventGeneration, in: .captureRequested) else {
                 return nil
@@ -89,6 +100,16 @@ public struct LiveCaptureStateMachine: Equatable, Sendable {
             state = .storagePaused
             storageFailureDetail = detail
             resetQualification()
+        case let .pageChangeConfirmed(eventGeneration):
+            guard accepts(eventGeneration, in: .waitingForChange) else {
+                return nil
+            }
+            beginGeneration(in: .searching)
+        case .captureRetryRequested:
+            guard case .captureFailed = state else {
+                return nil
+            }
+            beginGeneration(in: .searching)
         case .storageRecovered:
             guard state == .storagePaused else {
                 return nil

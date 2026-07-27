@@ -50,7 +50,7 @@ struct LiveCaptureAnalyzerTests {
         }
     }
 
-    @Test func `provisional profile does not accept a blurred document`() async throws {
+    @Test func `provisional profile does not report focus as an adjustment reason`() async throws {
         let analyzer = LiveCaptureAnalyzer(parameters: .provisional())
         let image = try blurredImage(syntheticDocumentImage())
 
@@ -58,14 +58,10 @@ struct LiveCaptureAnalyzerTests {
         let result = try await analyzer.analyze(image)
 
         switch result {
-        case .noDocument:
+        case .noDocument, .ready:
             break
         case let .adjusting(_, reasons):
-            #expect(reasons.contains(.insufficientSharpness))
-        case .ready:
-            Issue.record(
-                "The provisional profile made a blurred document capture-ready: \(result)",
-            )
+            #expect(!reasons.contains(.insufficientSharpness))
         }
     }
 

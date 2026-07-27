@@ -110,3 +110,10 @@ Milestone 2 は、SwiftPM executable で内蔵 camera の実映像を表示し�
 境界と pause / resume / stop / restart を含む preview lifecycle を動かす実装として
 成立している。実機確認を含む今回の範囲は成功したが、要求ゲートと設計ゲートは
 未通過のままである。
+
+## Milestone 4 カメラ入力の検証対象
+
+Milestone 2 の built-in camera 検証履歴は上記のまま保持する。後続スライスでは、
+内蔵カメラと iPhone Continuity Camera だけを候補にし、一般の外付け Web カメラを
+除外する device policy、明示選択、選択中 device、frame 待ち・blank・受信中の
+signal 表示を検証する。実行結果は最終の実機検証後に追記する。

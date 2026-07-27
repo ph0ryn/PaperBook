@@ -200,3 +200,18 @@ camera photo contract、実 `OriginalArtifactStore`、GRDB、filesystem、
 `waitingForChange` までを接続する自動検証可能な一ページ経路として成立している。
 実資料による物理的な移動・安定・shutter・可読性・無再撮影の manual gate は未実施であり、
 要求ゲートと設計ゲートも未通過のままである。
+
+## Milestone 4 検証対象
+
+Milestone 3 の履歴と結果は上記のまま保持する。後続の throughput-first スライスでは、
+最終検証として次を確認する。結果数と実機結果は全検証完了後に追記する。
+
+- 撮影成功後 1000 ms の独立 delay gate と、時間だけでは rearm しない page-change 判定
+- `A, A, B` を二ページ、`A, B, A` を三ページとして扱う直前ページ比較
+- sharpness metric を保持しつつ `Improve focus` を capture blocking gate にしないこと
+- 複数ページの `captureSequence` と、元写真の durable commit
+- full-resolution 元写真からの透視補正と、補正 JPEG の独立した durable artifact
+- 補正失敗時の元写真保持と、撮影・保存・補正・待機・ページ交換待ちの UI 表示
+
+この検証は OCR、Markdown、隠れ角補完、補正画像の最終形式、後工程の非同期化、
+500 ページ endurance、製品品質閾値への適合判定を含まない。
