@@ -161,7 +161,7 @@ Milestone 2 は利用者が内蔵 camera の実映像と lifecycle を確認で�
   `AVCapturePhotoOutput` を追加し、latest-frame-only の concrete analyzer へ接続する。
 - concrete analyzer は実 `DetectDocumentSegmentationRequest` と画像品質指標を使用し、
   framework 非依存の transient analysis value だけを `ApplicationCore` へ返す。
-- `LiveCaptureWorkflowStateMachine` は analysis sample、安定状態、一件の
+- `LiveCaptureStateMachine` は analysis sample、安定状態、一件の
   in-flight capture、photo result、元写真 commit result を直列化する。
 - `LiveCaptureProcessingParameters` は `schemaVersion`、`profileID`、解析間隔、
   資料占有率、鮮鋭度、最低・最高輝度、白飛び率、黒つぶれ率、四隅移動量、面積変化率、
@@ -231,4 +231,77 @@ Milestone 2 は利用者が内蔵 camera の実映像と lifecycle を確認で�
 - 今回の明示的承認は Milestone 3 の実装開始に限定する。
 - 対象資料、製品 threshold、ページ交換、連続撮影、full-resolution 処理、
   pause / stop semantics の未決事項を確定していない。
+- 製品上の非対象を追加していない。
+
+## 2026-07-27 — CHG-004 Milestone 2 / 3 の実装・検証結果
+
+### 変更概要
+
+- branch `feat/camera-preview` で built-in camera preview を commit `f9375c6`、
+  実 Vision analysis を `fc5491a`、video / photo 境界を `0880067`、
+  durable な一ページ application flow を `3586c69` として実装した。
+- 実 persistence の保存失敗経路を `936b25e` で検証し、provisional sharpness profile を
+  `9b2c95d` で調整した。
+- Milestone 2 は内蔵 camera の実映像と pause / resume / stop / restart を実機確認した。
+- Milestone 3 は実 Vision から一回の capture command、`CameraCapturedPhoto`、
+  `OriginalArtifactStore`、GRDB、filesystem、`waitingForChange` までを自動 test で
+  検証した。
+- 実装上の型名に合わせ、現行文書の状態機械を `LiveCaptureStateMachine`、
+  event を `LiveCaptureEvent`、command を `LiveCaptureCommand` として記録した。
+  `LiveCaptureAnalysisResult.adjusting` は独立した adjustment 型ではなく、
+  `Set<LiveCaptureAdjustmentReason>` を持つ。この修正は技術方針の変更ではない。
+
+### 検証結果
+
+- Swift 6.2、Xcode 26.0.1、macOS 26.5 build `25F71`、arm64 で
+  `swift test --enable-code-coverage` の 64 tests / 12 suites、debug build、
+  release build が成功した。
+- `CFFIXED_USER_HOME` で隔離した fresh library と
+  `MacBook Airのカメラ` を使用し、1920 x 1080、15–30 fps の実映像、
+  `Camera live`、`Looking for a document` を確認した。
+- 最初の live frame 後の read-only SQLite 件数は session 1、page 0、artifact 0、
+  pending 0 で、restart 後も session 1 のままだった。
+- 印刷資料がない実機状態では自動撮影は誤発火しなかった。
+- 既定の `~/Library/Application Support/PaperBook` にある、現在の実装より新しい
+  schema の database は安全側に拒否され、変更されなかった。
+
+### Provisional 実装値
+
+- Vision は `DetectDocumentSegmentationRequest` revision 1、analysis transport は
+  長辺最大 640 px を使用する。
+- profile は schema version `1`、
+  `paperbook.live-capture.provisional.v2` を使用する。
+- 当初の v1 に含まれた `minimumSharpness = 0.5` は、clear stable synthetic document の
+  実測値 `0.376218` を拒否した。v2 では `minimumSharpness = 0.3` とし、clear fixture を
+  ready とする一方、Gaussian-blurred fixture を capture-ready にしないことを
+  analyzer test で確認した。
+- 全 threshold と実行条件は
+  [`automatic-capture-validation.md`](automatic-capture-validation.md) に記録する。
+  これらを製品 threshold または AC-002 の合格基準として固定しない。
+
+### 未完了の検証
+
+- camera に印刷資料がなかったため、資料移動中の無撮影、安定後の実
+  `AVCapturePhotoOutput` 一回、保存画像の可読性、同じ資料を保持した場合の
+  無再撮影は未実施である。
+- Milestone 3 は実装・自動検証済みだが、この実資料 manual gate が完了するまで
+  実機自動撮影を検証済みとは扱わない。
+
+### 関連 artifact
+
+- 要求: [`spec.md`](spec.md)
+- 設計: [`architecture.md`](architecture.md)
+- task: [`implementation-plan.md`](implementation-plan.md)
+- Milestone 1 validation: [`validation.md`](validation.md)
+- Milestone 2 validation:
+  [`camera-preview-validation.md`](camera-preview-validation.md)
+- Milestone 3 validation:
+  [`automatic-capture-validation.md`](automatic-capture-validation.md)
+
+### ゲートと製品仕様への影響
+
+- `spec.md` は変更せず、要求ゲートは未通過のままである。
+- `architecture.md` の設計ゲートは未通過のままである。
+- 実装・検証結果の記録は、対象資料、製品 threshold、ページ交換、連続撮影、
+  full-resolution 処理、pause / stop semantics を確定しない。
 - 製品上の非対象を追加していない。

@@ -2,8 +2,8 @@
 
 ## 文書情報
 
-- 状態: Milestone 1 実装・検証済み、Milestone 2 実装中、
-  Milestone 3 実装承認済み（要求ゲート未通過）
+- 状態: Milestone 1 実装・検証済み、Milestone 2 実装・実機検証済み、
+  Milestone 3 実装・自動検証済み（実資料の実機検証待ち、要求ゲート未通過）
 - 対象: 段階的な実装マイルストーン
 - 要求の正本: [`spec.md`](spec.md)
 - 設計の正本: [`architecture.md`](architecture.md)
@@ -28,8 +28,9 @@
 
 ## 現在の到達点
 
-- `Package.swift` は `PaperBook` domain、`PaperBookPersistence`、`PaperBookApp`
-  executable を分離し、GRDB 7.11.1 を exact pin している。
+- `Package.swift` は `PaperBook` domain、`PaperBookPersistence`、`PaperBookCamera`、
+  `PaperBookVision`、`PaperBookApp` executable を分離し、GRDB 7.11.1 を
+  exact pin している。
 - domain には framework 非依存の ID、session、page、artifact metadata、recovery report、
   millisecond precision の canonical JSON contract がある。
 - persistence には GRDB migration、database integrity check、元写真の commit journal、
@@ -38,9 +39,21 @@
   artifact の存在、byte 数、SHA-256 の起動時検証、DB 未参照 file の隔離を実装している。
 - SwiftUI executable は実 DB の件数と recovery report を表示し、通常の ready 状態と
   recovery-required 状態を区別する。
-- domain contract と一時 library を使用する integration test を追加している。
-  実行済み検証の条件、結果、残課題は
-  [`validation.md`](validation.md) に記録する。
+- 内蔵 camera の live preview、library ready 後の開始、pause / resume / stop / restart
+  を実装し、MacBook Air の内蔵 camera で Milestone 2 の実機経路を確認している。
+- 実 `DetectDocumentSegmentationRequest` revision 1、長辺最大 640 px の
+  latest-frame-only analysis、versioned provisional profile
+  `paperbook.live-capture.provisional.v2`、決定的な `LiveCaptureStateMachine` を
+  実装している。
+- `AVCapturePhotoOutput` と encoded JPEG / HEIC validation の境界を実装し、
+  `ApplicationCore` から一回の capture command、`CameraCapturedPhoto`、
+  `OriginalArtifactStore` の durable commit、`waitingForChange` までを接続している。
+- 全 64 tests / 12 suites、debug build、release build が成功している。実行済み検証の
+  条件、結果、残課題は Milestone 1 の [`validation.md`](validation.md)、Milestone 2 の
+  [`camera-preview-validation.md`](camera-preview-validation.md)、Milestone 3 の
+  [`automatic-capture-validation.md`](automatic-capture-validation.md) に記録する。
+- Milestone 3 の印刷資料を用いた移動・安定・実静止画撮影・可読性・同一資料の
+  無再撮影は未検証であり、製品 threshold と AC-002 への適合は主張しない。
 
 ## Milestone 1: Library bootstrap と元写真の durable commit
 
@@ -288,10 +301,11 @@ library reconciliation が正常に完了し、内蔵 camera preview が running
 1. Domain と application state
    - AVFoundation、Vision、GRDB の型を含まない `NormalizedPoint`、
      `NormalizedQuadrilateral`、`LiveCaptureMetrics`、`LiveCaptureObservation`、
-     `LiveCaptureAdjustmentReason`、`LiveCaptureAdjustment`、
-     `LiveCaptureAnalysisResult`、`LiveCaptureAnalysisSample` を定義する。
-   - `LiveCaptureWorkflowState`、`LiveCaptureWorkflowEvent`、
-     `LiveCaptureWorkflowCommand`、`LiveCaptureWorkflowStateMachine` が安定状態、
+     `LiveCaptureAdjustmentReason`、`LiveCaptureAnalysisResult`、
+     `LiveCaptureAnalysisSample` を定義する。`LiveCaptureAnalysisResult.adjusting` は
+     `Set<LiveCaptureAdjustmentReason>` を持つ。
+   - `LiveCaptureWorkflowState`、`LiveCaptureEvent`、`LiveCaptureCommand`、
+     `LiveCaptureStateMachine` が安定状態、
      一件の in-flight capture、元写真 commit 結果を決定的に直列化する。
    - 遅れて到着した解析または photo callback は、現在の workflow state が受理できる
      event である場合だけ採用する。

@@ -271,7 +271,7 @@ preview の候補は撮影判断に使用する transient state であり、永�
   `OriginalArtifactStore` が利用可能であること。
 - built-in camera の preview state が `running` であること。
 - 一ページ限定 flow 用の active `CaptureSession` が一件存在すること。
-- `LiveCaptureWorkflowStateMachine` が最新の analysis sample、一件の capture request、
+- `LiveCaptureStateMachine` が最新の analysis sample、一件の capture request、
   photo result、元写真 commit result を直列化できること。
 
 この milestone では新しく作成した session の `captureSequence = 0` を
@@ -285,14 +285,14 @@ CameraService と concrete analyzer の間では AVFoundation、Core Video、Vis
 使用できるが、application と domain state へは持ち込まない。domain contract は
 `NormalizedPoint`、`NormalizedQuadrilateral`、`LiveCaptureMetrics`、
 `LiveCaptureObservation`、`LiveCaptureAdjustmentReason`、
-`LiveCaptureAdjustment`、`LiveCaptureAnalysisResult`、
-`LiveCaptureAnalysisSample` で構成する。
+`LiveCaptureAnalysisResult`、`LiveCaptureAnalysisSample` で構成する。
+`LiveCaptureAnalysisResult.adjusting` は `Set<LiveCaptureAdjustmentReason>` を持つ。
 
 concrete analyzer は Vision の候補を正規化座標と `LiveCaptureMetrics` へ変換し、
 候補なし、調整が必要、条件を満たす候補を `LiveCaptureAnalysisResult` で区別する。
 `LiveCaptureAnalysisSample` は解析結果と観測時点を workflow へ渡す。
-`LiveCaptureWorkflowState`、`LiveCaptureWorkflowEvent`、
-`LiveCaptureWorkflowCommand`、`LiveCaptureWorkflowStateMachine` は、frame の到着、
+`LiveCaptureWorkflowState`、`LiveCaptureEvent`、
+`LiveCaptureCommand`、`LiveCaptureStateMachine` は、frame の到着、
 安定判定、photo request、photo result、元写真 commit result を決定的に直列化する。
 現在 state が受理しない遅延 event または重複 callback は破棄する。
 
@@ -338,7 +338,7 @@ provisional value であり、AC-002 または製品品質への合格値では�
    concrete analyzer へ渡す。
 2. analyzer は縮小画像へ実 `DetectDocumentSegmentationRequest` を実行し、資料候補と
    品質指標を `LiveCaptureAnalysisResult` として返す。
-3. `LiveCaptureWorkflowStateMachine` は現在 state が受理できる sample だけを採用し、
+3. `LiveCaptureStateMachine` は現在 state が受理できる sample だけを採用し、
    `searching`、`adjusting`、`stabilizing` を遷移させる。
 4. すべての注入 threshold と photo output readiness を満たす状態が、設定された
    連続合格 sample 数と安定継続時間の両方に達したら、`captureSequence = 0` を予約し、
