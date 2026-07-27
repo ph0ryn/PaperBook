@@ -2,6 +2,19 @@ import Foundation
 import GRDB
 
 enum LibraryDatabase {
+    private static let currentMigrationIdentifier = "v1_libraryFoundation"
+    private static let legacyMigrationIdentifier = "foundation-v1"
+    private static let legacyTableNames = [
+        "sessions",
+        "pages",
+        "artifacts",
+        "artifact_inputs",
+        "pipeline_runs",
+        "jobs",
+        "job_attempts",
+        "pending_file_commits",
+    ]
+
     static func open(at databaseURL: URL) throws -> DatabasePool {
         var configuration = Configuration()
         configuration.busyMode = .timeout(5)
@@ -27,14 +40,52 @@ enum LibraryDatabase {
 
     private static func migrate(_ databasePool: DatabasePool) throws {
         var migrator = DatabaseMigrator()
-        migrator.registerMigration("v1_libraryFoundation") { database in
+        migrator.registerMigration(
+            currentMigrationIdentifier,
+            merging: [legacyMigrationIdentifier],
+        ) { database, _ in
             try database.execute(sql: LibrarySchema.v1Migration)
         }
-        let hasBeenSuperseded = try databasePool.read(migrator.hasBeenSuperseded)
-        guard !hasBeenSuperseded else {
+
+        let appliedIdentifiers = try databasePool.read(
+            migrator.appliedIdentifiers,
+        )
+        let supportedIdentifiers = Set(migrator.migrations)
+            .union([legacyMigrationIdentifier])
+        guard appliedIdentifiers.isSubset(of: supportedIdentifiers) else {
             throw PaperBookPersistenceError.databaseSchemaTooNew
         }
+
+        if appliedIdentifiers.contains(legacyMigrationIdentifier) {
+            try validateLegacyFoundation(databasePool)
+        }
+
         try migrator.migrate(databasePool)
+    }
+
+    private static func validateLegacyFoundation(
+        _ databasePool: DatabasePool,
+    ) throws {
+        try databasePool.read { database in
+            let missingTables = try legacyTableNames.filter {
+                try !database.tableExists($0)
+            }
+            guard missingTables.isEmpty else {
+                throw PaperBookPersistenceError
+                    .legacyDatabaseSchemaIncomplete(missingTables)
+            }
+
+            let nonemptyTables = try legacyTableNames.filter { tableName in
+                try Bool.fetchOne(
+                    database,
+                    sql: "SELECT EXISTS(SELECT 1 FROM \(tableName))",
+                ) ?? false
+            }
+            guard nonemptyTables.isEmpty else {
+                throw PaperBookPersistenceError
+                    .legacyDatabaseContainsData(nonemptyTables)
+            }
+        }
     }
 
     private static func verifyIntegrity(_ databasePool: DatabasePool) throws {

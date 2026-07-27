@@ -11,6 +11,8 @@ public enum PaperBookPersistenceError: Error, Equatable, Sendable {
     case fileVerificationFailed(String)
     case invalidCaptureSequence(Int64)
     case invalidRelativePath(String)
+    case legacyDatabaseContainsData([String])
+    case legacyDatabaseSchemaIncomplete([String])
     case pendingCommitChanged
     case pendingCommitNotFound
     case sessionNotActive
@@ -41,6 +43,14 @@ extension PaperBookPersistenceError: LocalizedError {
             "Capture sequence \(sequence) must not be negative."
         case let .invalidRelativePath(path):
             "The artifact path is not a valid library-relative path: \(path)"
+        case let .legacyDatabaseContainsData(tables):
+            "The PaperBook database uses a legacy schema that contains data "
+                + "and cannot be migrated safely. Nonempty tables: "
+                + tables.joined(separator: ", ")
+        case let .legacyDatabaseSchemaIncomplete(tables):
+            "The PaperBook database uses an incomplete legacy schema and "
+                + "cannot be migrated safely. Missing tables: "
+                + tables.joined(separator: ", ")
         case .pendingCommitChanged:
             "The pending artifact commit no longer matches its reservation."
         case .pendingCommitNotFound:
