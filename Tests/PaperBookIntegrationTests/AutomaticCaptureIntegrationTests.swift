@@ -26,59 +26,7 @@ struct AutomaticCaptureIntegrationTests {
             paths: paths,
             repository: repository,
         )
-        let parameters = try integrationParameters()
-        let analyzer = LiveCaptureAnalyzer(parameters: parameters)
-        let previewImage = try syntheticDocumentImage()
-        var machine = LiveCaptureStateMachine(parameters: parameters)
-        machine.handle(.start)
-        let generation = machine.currentGeneration
-
-        let firstResult = try await analyzer.analyze(previewImage)
-        guard case let .adjusting(_, firstReasons) = firstResult else {
-            Issue.record("The first real Vision result should establish history.")
-            return
-        }
-        #expect(firstReasons == [.insufficientHistory])
-        #expect(
-            machine.handle(
-                analysisEvent(
-                    generation: generation,
-                    time: 1000,
-                    result: firstResult,
-                ),
-            ) == nil,
-        )
-
-        let secondResult = try await analyzer.analyze(previewImage)
-        guard case .ready = secondResult else {
-            Issue.record("The second unchanged Vision result should be ready.")
-            return
-        }
-        #expect(
-            machine.handle(
-                analysisEvent(
-                    generation: generation,
-                    time: 1100,
-                    result: secondResult,
-                ),
-            ) == nil,
-        )
-
-        let thirdResult = try await analyzer.analyze(previewImage)
-        guard case .ready = thirdResult else {
-            Issue.record("The third unchanged Vision result should remain ready.")
-            return
-        }
-        #expect(
-            machine.handle(
-                analysisEvent(
-                    generation: generation,
-                    time: 1200,
-                    result: thirdResult,
-                ),
-            ) == .captureOriginal(generation: generation),
-        )
-        #expect(machine.state == .captureRequested)
+        var (machine, generation) = try await captureRequestedMachine()
 
         let encodedJPEG = try generatedJPEG()
         let imageSource = try #require(
@@ -121,6 +69,123 @@ struct AutomaticCaptureIntegrationTests {
             encodedJPEG: encodedJPEG,
         )
     }
+
+    @Test func `store failure remains incomplete and does not rearm`() async throws {
+        let paths = temporaryIntegrationLibraryPaths()
+        defer {
+            try? FileManager.default.removeItem(at: paths.rootURL)
+        }
+
+        let repository = try GRDBLibraryRepository(
+            databaseURL: paths.databaseURL,
+        )
+        let store = try OriginalArtifactStore(
+            paths: paths,
+            repository: repository,
+        )
+        var (machine, generation) = try await captureRequestedMachine()
+        let encodedJPEG = try generatedJPEG()
+
+        machine.handle(.photoCaptured(generation: generation))
+        #expect(machine.state == .savingOriginal)
+
+        do {
+            _ = try await store.commitOriginal(
+                OriginalCaptureRequest(
+                    sessionID: CaptureSessionID(),
+                    captureSequence: 0,
+                    capturedAt: Date(timeIntervalSince1970: 2000),
+                    fileType: .jpeg,
+                    encodedImage: encodedJPEG,
+                ),
+            )
+            Issue.record("Expected a missing session to reject the commit.")
+        } catch let error as PaperBookPersistenceError {
+            #expect(error == .sessionNotFound)
+        }
+
+        machine.handle(
+            .durableCommitFailed(
+                generation: generation,
+                detail: "The original was not committed.",
+            ),
+        )
+        #expect(machine.state == .storagePaused)
+        #expect(
+            machine.handle(
+                analysisEvent(
+                    generation: generation,
+                    time: 1300,
+                    result: .noDocument,
+                ),
+            ) == nil,
+        )
+        #expect(machine.state == .storagePaused)
+
+        let summary = try await repository.summary()
+        #expect(summary.sessionCount == 0)
+        #expect(summary.pageCount == 0)
+        #expect(summary.artifactCount == 0)
+        #expect(summary.pendingCommitCount == 0)
+        try await repository.close()
+    }
+}
+
+private func captureRequestedMachine() async throws -> (
+    machine: LiveCaptureStateMachine,
+    generation: UInt64,
+) {
+    let parameters = try integrationParameters()
+    let analyzer = LiveCaptureAnalyzer(parameters: parameters)
+    let previewImage = try syntheticDocumentImage()
+    var machine = LiveCaptureStateMachine(parameters: parameters)
+    machine.handle(.start)
+    let generation = machine.currentGeneration
+
+    let firstResult = try await analyzer.analyze(previewImage)
+    guard case let .adjusting(_, firstReasons) = firstResult else {
+        throw IntegrationFixtureError.unexpectedVisionState
+    }
+    #expect(firstReasons == [.insufficientHistory])
+    #expect(
+        machine.handle(
+            analysisEvent(
+                generation: generation,
+                time: 1000,
+                result: firstResult,
+            ),
+        ) == nil,
+    )
+
+    let secondResult = try await analyzer.analyze(previewImage)
+    guard case .ready = secondResult else {
+        throw IntegrationFixtureError.unexpectedVisionState
+    }
+    #expect(
+        machine.handle(
+            analysisEvent(
+                generation: generation,
+                time: 1100,
+                result: secondResult,
+            ),
+        ) == nil,
+    )
+
+    let thirdResult = try await analyzer.analyze(previewImage)
+    guard case .ready = thirdResult else {
+        throw IntegrationFixtureError.unexpectedVisionState
+    }
+    #expect(
+        machine.handle(
+            analysisEvent(
+                generation: generation,
+                time: 1200,
+                result: thirdResult,
+            ),
+        ) == .captureOriginal(generation: generation),
+    )
+    #expect(machine.state == .captureRequested)
+    return (machine, generation)
 }
 
 private func verifyDurableOriginal(
@@ -303,4 +368,5 @@ private enum IntegrationFixtureError: Error {
     case couldNotCreateImage
     case couldNotCreateDestination
     case couldNotFinalize
+    case unexpectedVisionState
 }
