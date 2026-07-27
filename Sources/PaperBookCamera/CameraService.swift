@@ -3,7 +3,12 @@ import Dispatch
 import Foundation
 import PaperBook
 
+// AVFoundation session ownership stays in one actor implementation.
+// swiftlint:disable file_length
 public actor CameraService {
+    private static let maximumPhotoReadinessWait: Duration = .seconds(3)
+    private static let photoReadinessPollInterval: Duration = .milliseconds(100)
+
     public nonisolated let previewSource: any CameraPreviewSource
 
     public nonisolated var states: AsyncStream<CameraPreviewState> {
@@ -238,11 +243,12 @@ public actor CameraService {
         guard photoCaptureTracker.requestID == nil else {
             throw CameraCaptureError.captureAlreadyInFlight
         }
-        guard
-            let activePhotoOutput,
-            activePhotoOutput.captureReadiness == .ready
-        else {
+        guard let activePhotoOutput else {
             throw CameraCaptureError.photoOutputNotReady
+        }
+        try await waitUntilPhotoOutputIsReady(activePhotoOutput)
+        guard photoCaptureTracker.requestID == nil else {
+            throw CameraCaptureError.captureAlreadyInFlight
         }
 
         let (settings, fileType) = try makePhotoSettings(
@@ -286,6 +292,31 @@ public actor CameraService {
 }
 
 private extension CameraService {
+    func waitUntilPhotoOutputIsReady(
+        _ output: AVCapturePhotoOutput,
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(
+            by: Self.maximumPhotoReadinessWait,
+        )
+
+        while output.captureReadiness != .ready {
+            guard
+                case .running = lifecycle.state,
+                captureSession.isRunning,
+                activePhotoOutput === output
+            else {
+                throw CameraCaptureError.sessionNotRunning
+            }
+            guard clock.now < deadline else {
+                throw CameraCaptureError.photoOutputNotReady
+            }
+            try await clock.sleep(
+                for: Self.photoReadinessPollInterval,
+            )
+        }
+    }
+
     private func beginStart(isRetry: Bool) async {
         guard lifecycle.canBeginStart(isRetry: isRetry) else {
             return
