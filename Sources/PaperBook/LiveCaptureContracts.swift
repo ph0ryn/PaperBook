@@ -10,7 +10,7 @@ public enum LiveCaptureContractError: Error, Equatable, Sendable {
 
 public struct LiveCaptureProcessingParameters: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 1
-    public static let provisionalProfileID = "paperbook.live-capture.provisional.v1"
+    public static let provisionalProfileID = "paperbook.live-capture.provisional.v2"
 
     public let schemaVersion: Int
     public let profileID: String
@@ -123,7 +123,7 @@ public struct LiveCaptureProcessingParameters: Codable, Equatable, Sendable {
             profileID: provisionalProfileID,
             analysisIntervalMilliseconds: 150,
             minimumDocumentAreaRatio: 0.2,
-            minimumSharpness: 0.5,
+            minimumSharpness: 0.3,
             minimumMeanLuminance: 0.2,
             maximumMeanLuminance: 0.85,
             maximumClippedHighlightRatio: 0.1,

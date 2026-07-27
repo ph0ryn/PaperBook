@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import PaperBook
 import PaperBookVision
 import Testing
@@ -34,6 +35,38 @@ struct LiveCaptureAnalyzerTests {
         let result = try await analyzer.analyze(image)
 
         #expect(result == .noDocument)
+    }
+
+    @Test func `provisional profile accepts a clear stable document`() async throws {
+        let analyzer = LiveCaptureAnalyzer(parameters: .provisional())
+        let image = try syntheticDocumentImage()
+
+        _ = try await analyzer.analyze(image)
+        let result = try await analyzer.analyze(image)
+
+        guard case .ready = result else {
+            Issue.record("The provisional profile rejected a clear stable document: \(result)")
+            return
+        }
+    }
+
+    @Test func `provisional profile does not accept a blurred document`() async throws {
+        let analyzer = LiveCaptureAnalyzer(parameters: .provisional())
+        let image = try blurredImage(syntheticDocumentImage())
+
+        _ = try await analyzer.analyze(image)
+        let result = try await analyzer.analyze(image)
+
+        switch result {
+        case .noDocument:
+            break
+        case let .adjusting(_, reasons):
+            #expect(reasons.contains(.insufficientSharpness))
+        case .ready:
+            Issue.record(
+                "The provisional profile made a blurred document capture-ready: \(result)",
+            )
+        }
     }
 
     private func permissiveParameters() throws -> LiveCaptureProcessingParameters {
@@ -90,6 +123,21 @@ struct LiveCaptureAnalyzerTests {
         )
         context.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
         return try #require(context.makeImage())
+    }
+
+    private func blurredImage(_ image: CGImage) throws -> CGImage {
+        let inputImage = CIImage(cgImage: image)
+        let filter = try #require(CIFilter(name: "CIGaussianBlur"))
+        filter.setValue(inputImage, forKey: kCIInputImageKey)
+        filter.setValue(10, forKey: kCIInputRadiusKey)
+        let outputImage = try #require(filter.outputImage)
+            .cropped(to: inputImage.extent)
+        return try #require(
+            CIContext().createCGImage(
+                outputImage,
+                from: inputImage.extent,
+            ),
+        )
     }
 
     private func imageContext() throws -> CGContext {

@@ -14,6 +14,8 @@ struct LiveCaptureContractsTests {
             parameters.profileID
                 == LiveCaptureProcessingParameters.provisionalProfileID,
         )
+        #expect(parameters.profileID == "paperbook.live-capture.provisional.v2")
+        #expect(parameters.minimumSharpness == 0.3)
         #expect(parameters.analysisIntervalMilliseconds > 0)
         #expect(parameters.minimumConsecutiveQualifyingSamples > 0)
         #expect(parameters.minimumStableDurationMilliseconds > 0)
