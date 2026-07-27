@@ -5,23 +5,43 @@ import PaperBookCamera
 @MainActor
 final class CameraViewModel: ObservableObject {
     @Published private(set) var state: CameraPreviewState = .stopped
+    @Published private(set) var captureState: LiveCaptureWorkflowState = .stopped
+    @Published private(set) var latestAnalysisResult: LiveCaptureAnalysisResult?
+    @Published private(set) var qualifyingSampleCount = 0
+    @Published private(set) var storageFailureDetail: String?
+    @Published private(set) var recognitionIssueDetail: String?
+    @Published private(set) var completedCaptureCount = 0
+    @Published private(set) var locksCameraControls = false
 
     let previewSource: any CameraPreviewSource
+    let minimumConsecutiveQualifyingSamples: Int
 
-    private let service: CameraService
+    private let core: ApplicationCore
     private var observationTask: Task<Void, Never>?
 
-    init(service: CameraService = CameraService()) {
-        self.service = service
-        previewSource = service.previewSource
+    init(
+        runtime: LibraryRuntime,
+        service: CameraService = CameraService(),
+        parameters: LiveCaptureProcessingParameters = .provisional(),
+    ) {
+        let core = ApplicationCore(
+            runtime: runtime,
+            cameraService: service,
+            parameters: parameters,
+        )
 
-        let states = service.states
+        self.core = core
+        previewSource = core.previewSource
+        minimumConsecutiveQualifyingSamples =
+            parameters.minimumConsecutiveQualifyingSamples
+
+        let snapshots = core.snapshots
         observationTask = Task { [weak self] in
-            for await state in states {
+            for await snapshot in snapshots {
                 guard !Task.isCancelled else {
                     return
                 }
-                self?.state = state
+                self?.apply(snapshot)
             }
         }
     }
@@ -31,22 +51,37 @@ final class CameraViewModel: ObservableObject {
     }
 
     func start() async {
-        await service.start()
+        await core.start()
     }
 
     func pause() async {
-        await service.pause()
+        await core.pause()
     }
 
     func resume() async {
-        await service.resume()
+        await core.resume()
     }
 
     func stop() async {
-        await service.stop()
+        await core.stop()
     }
 
     func retry() async {
-        await service.retry()
+        await core.retry()
+    }
+
+    func shutdown() async {
+        await core.shutdown()
+    }
+
+    private func apply(_ snapshot: ApplicationCoreSnapshot) {
+        state = snapshot.cameraState
+        captureState = snapshot.captureState
+        latestAnalysisResult = snapshot.latestAnalysisResult
+        qualifyingSampleCount = snapshot.qualifyingSampleCount
+        storageFailureDetail = snapshot.storageFailureDetail
+        recognitionIssueDetail = snapshot.recognitionIssueDetail
+        completedCaptureCount = snapshot.completedCaptureCount
+        locksCameraControls = snapshot.locksCameraControls
     }
 }

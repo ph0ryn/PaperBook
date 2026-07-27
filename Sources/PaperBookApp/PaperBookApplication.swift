@@ -2,8 +2,18 @@ import SwiftUI
 
 @main
 struct PaperBookApplication: App {
-    @StateObject private var cameraViewModel = CameraViewModel()
-    @StateObject private var libraryViewModel = LibraryViewModel()
+    @StateObject private var cameraViewModel: CameraViewModel
+    @StateObject private var libraryViewModel: LibraryViewModel
+
+    init() {
+        let runtime = LibraryRuntime()
+        _cameraViewModel = StateObject(
+            wrappedValue: CameraViewModel(runtime: runtime),
+        )
+        _libraryViewModel = StateObject(
+            wrappedValue: LibraryViewModel(runtime: runtime),
+        )
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -19,7 +29,7 @@ struct PaperBookApplication: App {
             }
             .onDisappear {
                 Task {
-                    await cameraViewModel.stop()
+                    await cameraViewModel.shutdown()
                 }
             }
         }

@@ -18,6 +18,15 @@ struct PaperBookWorkspaceView: View {
         }
         .frame(minWidth: 860, minHeight: 560)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: cameraViewModel.completedCaptureCount) {
+            previousCount, currentCount in
+            guard currentCount > previousCount else {
+                return
+            }
+            Task {
+                await libraryViewModel.refreshSummary()
+            }
+        }
     }
 
     private var cameraContent: some View {
@@ -28,7 +37,13 @@ struct PaperBookWorkspaceView: View {
 
             VStack(spacing: 0) {
                 HStack {
-                    CameraStatusBadge(status: cameraStatus)
+                    VStack(alignment: .leading, spacing: 12) {
+                        CameraStatusBadge(status: cameraStatus)
+
+                        if libraryViewModel.allowsCameraPreview {
+                            LiveCaptureStatusBadge(status: liveCaptureStatus)
+                        }
+                    }
                     Spacer()
                 }
 
@@ -42,6 +57,7 @@ struct PaperBookWorkspaceView: View {
                 CameraControls(
                     cameraState: cameraViewModel.state,
                     isLibraryReady: libraryViewModel.allowsCameraPreview,
+                    actionsLocked: cameraViewModel.locksCameraControls,
                     start: cameraViewModel.start,
                     pause: cameraViewModel.pause,
                     resume: cameraViewModel.resume,
@@ -52,7 +68,7 @@ struct PaperBookWorkspaceView: View {
             .padding(24)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Built-in camera preview")
+        .accessibilityLabel("Built-in camera preview and automatic capture")
     }
 
     private var cameraStatus: CameraStatusDescriptor {
@@ -60,6 +76,18 @@ struct PaperBookWorkspaceView: View {
             return CameraStatusDescriptor(libraryState: libraryViewModel.state)
         }
         return CameraStatusDescriptor(cameraState: cameraViewModel.state)
+    }
+
+    private var liveCaptureStatus: LiveCaptureStatusDescriptor {
+        LiveCaptureStatusDescriptor(
+            captureState: cameraViewModel.captureState,
+            analysisResult: cameraViewModel.latestAnalysisResult,
+            qualifyingSampleCount: cameraViewModel.qualifyingSampleCount,
+            minimumQualifyingSampleCount:
+            cameraViewModel.minimumConsecutiveQualifyingSamples,
+            recognitionIssueDetail: cameraViewModel.recognitionIssueDetail,
+            storageFailureDetail: cameraViewModel.storageFailureDetail,
+        )
     }
 
     private func retryLibrary() {

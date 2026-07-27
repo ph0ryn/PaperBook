@@ -57,6 +57,7 @@ struct CameraStatusMessage: View {
 struct CameraControls: View {
     let cameraState: CameraPreviewState
     let isLibraryReady: Bool
+    let actionsLocked: Bool
     let start: () async -> Void
     let pause: () async -> Void
     let resume: () async -> Void
@@ -90,8 +91,14 @@ struct CameraControls: View {
                 }
             }
             .controlSize(.large)
+            .disabled(actionsLocked)
             .padding(12)
             .background(.regularMaterial, in: Capsule())
+            .accessibilityHint(
+                actionsLocked
+                    ? "Camera controls are unavailable while a photo is captured or saved."
+                    : "",
+            )
         }
     }
 

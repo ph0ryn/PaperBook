@@ -46,6 +46,7 @@ let package = Package(
                 "PaperBook",
                 "PaperBookCamera",
                 "PaperBookPersistence",
+                "PaperBookVision",
             ],
             exclude: ["Info.plist"],
             linkerSettings: [
@@ -84,6 +85,15 @@ let package = Package(
             name: "PaperBookVisionTests",
             dependencies: [
                 "PaperBook",
+                "PaperBookVision",
+            ],
+        ),
+        .testTarget(
+            name: "PaperBookIntegrationTests",
+            dependencies: [
+                "PaperBook",
+                "PaperBookCamera",
+                "PaperBookPersistence",
                 "PaperBookVision",
             ],
         ),
